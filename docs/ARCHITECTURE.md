@@ -1,0 +1,79 @@
+# ARCHITECTURE.md —— 架构与契约（唯一事实来源）
+
+> agent 禁止擅自修改本文件。接口变化必须由人类确认后在此同步。
+
+## 总体架构
+
+```text
+Vue3 前端（录入/时间流/搜索/对话 4 页）
+   │  HTTP / SSE（axios + fetch）
+FastAPI 后端（routers → services → models）
+   ├── MySQL 8（卡片/标签/双链，FULLTEXT ngram 全文索引）
+   ├── Chroma PersistentClient（卡片向量）
+   └── llm 抽象层（Ollama | openai_compat | mock，由 .env 决定）
+```
+
+## 数据模型（v0 只需要前 4 张表，其余 M4+ 再建）
+
+| 表 | 字段（v0） | 说明 |
+|---|---|---|
+| Card | id, type('note'/'mood'), content, mood(可选), created_at, updated_at | 心情卡/知识卡共用；mood 为心情卡情绪标签（v0 手工输入） |
+| Tag | id, name(unique) | 标签 |
+| CardTag | card_id, tag_id | 多对多 |
+| Link | id, from_card_id, to_card_id, note | 双链（v0 建表即可，功能 M4+） |
+| Conversation / Message | （M3 建） | 会话与消息，Message 含 citations JSON |
+| Setting / InsightReport | （M4+ 建） | 配置、洞察报告 |
+
+## API 契约（v0）
+
+统一前缀 `/api`；错误格式 `{"detail": "中文提示"}`；列表分页参数 `page`、`page_size`，返回 `{"items": [], "total": n}`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | /api/health | `{"status":"ok"}` |
+| POST | /api/cards | 创建卡片 `{type, content, mood?, tag_names?[]}` |
+| GET | /api/cards | 时间流分页（按 created_at 倒序） |
+| GET | /api/cards/{id} | 详情 |
+| PUT | /api/cards/{id} | 更新 |
+| DELETE | /api/cards/{id} | 删除 |
+| GET | /api/tags | 全部标签 |
+| GET | /api/search?q=&tag= | 全文搜索（FTS5），支持标签过滤 |
+| POST | /api/chat | 发起对话，返回 `{conversation_id, message_id}` |
+| GET | /api/chat/{conversation_id}/stream | SSE 流式回答，消息结束带 `citations: [{card_id, content, score}]` |
+| GET | /api/conversations | 会话列表 |
+
+## LLM 抽象层（backend/app/llm）
+
+- `get_llm()`：返回统一接口 `chat(messages) -> iterator[str]`（流式）与 `chat_complete(messages) -> str`。
+- `embed_texts(list[str]) -> list[list[float]]`：向量化。
+- Provider：`ollama`（默认，模型 `my-qwen-test`＝本地 GGUF Qwen3.5-4B Q4_K_M 量化版，base_url=http://localhost:11434）；`openai_compat`（.env 配 base_url/api_key/model，以后接 DeepSeek/Qwen/GLM）；`mock`（固定回声，测试与无模型环境）。
+- 配置全部来自 `.env`（键：LLM_PROVIDER / OLLAMA_BASE_URL / OLLAMA_MODEL / OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL）。
+
+## 检索方案
+
+- **全文**：MySQL 8 `FULLTEXT` 索引 + `ngram` 解析器（`WITH PARSER ngram`，默认二元切分，中文友好、无需分词库；`ngram_token_size` 可调）。对 `Card.content` 建全文索引，查询用 `MATCH ... AGAINST`。
+- **向量**：Chroma PersistentClient（本地目录 `backend/chroma_data/`），collection `cards`；v0 embedding 用 Chroma 默认模型（零配置），M4 升级 Ollama bge-m3。
+- v0 两者独立，不做融合重排（M9 引入）。
+
+## RAG 问答链路（M3）
+
+```
+用户提问 → 向量检索 Top-K 卡片 → 组装 prompt（编号引用 + 无命中兜底话术）
+→ LLM 流式生成 → SSE 逐段下发 → 结束帧携带 citations JSON → 前端渲染引用角标
+```
+
+## 前端页面（v0）
+
+| 路由 | 页面 | 依赖组件 |
+|---|---|---|
+| / | 录入页（心情卡/知识卡切换、标签输入） | Element Plus Form/Input/Tag |
+| /timeline | 时间流（卡片列表、分页） | el-card |
+| /search | 搜索页（关键词 + 标签过滤） | el-input + el-select |
+| /chat | 对话页（会话列表 + 流式气泡 + 引用角标） | 自研消息列表 |
+
+## 环境与启动
+
+- 数据库：小皮面板（phpStudy）启动 MySQL 8；建库 `mindsight`（utf8mb4）；连接串放 `.env`：`DB_URL=mysql+pymysql://root:密码@127.0.0.1:3306/mindsight?charset=utf8mb4`
+- 后端：`conda activate bishe` → `cd backend` → `uvicorn app.main:app --reload`（默认 http://127.0.0.1:8000，/docs 可见 API 文档）
+- 前端：`cd frontend` → `npm run dev`（Vite 代理 /api → 127.0.0.1:8000）
+- `chroma_data/` 目录与 `.env` 加入 .gitignore
