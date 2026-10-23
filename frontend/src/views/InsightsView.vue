@@ -1,12 +1,15 @@
 <script setup>
 /**
- * 洞察页(/insights): 热力图 + 情绪曲线 + 总览。
+ * 洞察页(/insights): 热力图 + 情绪曲线 + 总览 + 心灵棱镜(六视角)。
  * ECharts 按需引入,主题切换时重建图表。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { getHeatmap, getMoodCurve, getSummary } from '../api/stats'
+import { listPerspectives, runInsight, listInsightReports } from '../api/insights'
+import { renderMarkdown } from '../utils/md'
+import { relativeTime } from '../utils/time'
 import { useTheme } from '../composables/useTheme'
 
 const { resolved } = useTheme()
@@ -18,6 +21,38 @@ const heatEl = ref(null)
 const curveEl = ref(null)
 let heatChart = null
 let curveChart = null
+
+/* —— 心灵棱镜(六视角) —— */
+const perspectives = ref([])
+const reports = ref([])
+const running = ref('') // 正在运行的视角 key
+const activeReport = ref(null)
+
+async function loadPrism() {
+  try {
+    const [p, r] = await Promise.all([listPerspectives(), listInsightReports()])
+    perspectives.value = p.data
+    reports.value = r.data
+    if (r.data.length) activeReport.value = r.data[0]
+  } catch {
+    /* 后端未就绪 */
+  }
+}
+
+async function run(p) {
+  if (running.value) return
+  running.value = p.key
+  try {
+    const { data } = await runInsight(p.key)
+    activeReport.value = data
+    reports.value = [data, ...reports.value]
+    ElMessage.success({ message: `「${p.name}」照完了`, duration: 2000 })
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    running.value = ''
+  }
+}
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
@@ -198,6 +233,7 @@ watch(moodDays, renderCurve)
 
 onMounted(() => {
   loadAll()
+  loadPrism()
   window.addEventListener('resize', resize)
 })
 
@@ -261,6 +297,52 @@ onBeforeUnmount(() => {
       </div>
       <div ref="curveEl" class="curve-box"></div>
       <p class="curve-note text-faint">分数来自每日心情卡的情绪均分:开心 +2 → 愤怒 −2.5</p>
+    </section>
+
+    <!-- 心灵棱镜: 六视角 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title font-display">心灵棱镜</h2>
+        <span class="panel-sub mono">六面镜子 · 本地模型生成</span>
+      </div>
+      <div class="prism-grid">
+        <button
+          v-for="p in perspectives"
+          :key="p.key"
+          class="prism-card"
+          :class="{ busy: running === p.key }"
+          :disabled="Boolean(running)"
+          @click="run(p)"
+        >
+          <span class="prism-icon">{{ p.icon }}</span>
+          <span class="prism-name font-display">{{ p.name }}</span>
+          <span class="prism-desc">{{ p.desc }}</span>
+          <span class="prism-cta mono">{{ running === p.key ? '正在照镜子…' : '照一照 →' }}</span>
+        </button>
+      </div>
+
+      <!-- 当前报告 -->
+      <div v-if="activeReport" class="report md-body">
+        <div class="report-head">
+          <span class="report-title font-display">{{ activeReport.title }}</span>
+          <span class="report-time mono">{{ relativeTime(activeReport.created_at) }} · 引用 {{ (activeReport.cards_used || []).length }} 张卡片</span>
+        </div>
+        <div v-html="renderMarkdown(activeReport.content)"></div>
+      </div>
+
+      <!-- 历史 -->
+      <div v-if="reports.length" class="report-history">
+        <span class="hist-label">往期:</span>
+        <button
+          v-for="r in reports.slice(0, 8)"
+          :key="r.id"
+          class="hist-chip"
+          :class="{ on: activeReport && r.id === activeReport.id }"
+          @click="activeReport = r"
+        >
+          {{ r.title }}
+        </button>
+      </div>
     </section>
   </div>
 </template>
@@ -386,5 +468,147 @@ onBeforeUnmount(() => {
   .tiles {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* —— 心灵棱镜 —— */
+.prism-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin: 8px 0 16px;
+}
+
+@media (max-width: 900px) {
+  .prism-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.prism-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-base);
+  padding: 14px 15px 12px;
+  cursor: pointer;
+  font-family: var(--font-body);
+  transition: all var(--dur-fast) var(--ease-out);
+}
+
+.prism-card:hover:not(:disabled) {
+  border-color: var(--primary);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.prism-card:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.prism-card.busy {
+  border-color: var(--primary);
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+.prism-icon {
+  font-size: 19px;
+  color: var(--primary);
+  line-height: 1;
+  margin-bottom: 5px;
+}
+
+.prism-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+}
+
+.prism-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.prism-cta {
+  margin-top: 8px;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--primary);
+}
+
+/* 报告 */
+.report {
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-card);
+  background: var(--bg-base);
+  padding: 16px 18px;
+  font-size: 14px;
+  line-height: 1.9;
+  color: var(--ink);
+}
+
+.report-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.report-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--primary);
+}
+
+.report-time {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.report-history {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.hist-label {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.hist-chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 12px;
+  color: var(--ink-2);
+  padding: 3px 11px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all var(--dur-fast);
+}
+
+.hist-chip:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.hist-chip.on {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 </style>

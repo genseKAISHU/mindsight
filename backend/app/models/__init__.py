@@ -3,7 +3,8 @@
 from app.models.associations import card_tag
 from app.models.card import Card
 from app.models.conversation import Conversation, Message
+from app.models.insight import InsightReport
 from app.models.link import Link
 from app.models.tag import Tag
 
-__all__ = ["Card", "Tag", "Link", "card_tag", "Conversation", "Message"]
+__all__ = ["Card", "Tag", "Link", "card_tag", "Conversation", "Message", "InsightReport"]
