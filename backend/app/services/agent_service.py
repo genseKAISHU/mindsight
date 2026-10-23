@@ -1,0 +1,362 @@
+"""M6 Agent: 对话中可执行工具 + 会话滚动摘要记忆。
+
+在 M3 RAG 检索的基础上,把"纯回答"升级为"能动手的助手":
+  - create_card: 把对话里值得留下的内容写成卡片
+  - search_cards: 全文检索用户自己的卡片
+  - get_stats: 读总览数字
+工具循环最多 TOOL_MAX_ROUNDS 轮,每轮的工具调用通过 SSE tool 帧实时下发;
+会话超过 SUMMARY_THRESHOLD 条消息后,后台线程压缩出滚动摘要,注入后续 prompt。
+
+provider 不支持工具(chat_raw 抛 LLMError)时自动降级为 M3 的纯流式回答。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from collections.abc import Iterator
+
+from sqlalchemy import select
+
+from app.database import SessionLocal
+from app.llm import get_llm
+from app.llm.base import LLMError
+from app.models import Card, Conversation, Message
+from app.services import rag_service
+from app.services.rag_service import _save_assistant_message, _sse_frame
+
+logger = logging.getLogger(__name__)
+
+TOOL_MAX_ROUNDS = 4
+SUMMARY_THRESHOLD = 6  # 消息数超过即生成/刷新摘要
+
+AGENT_SYSTEM = (
+    "你是『心知』的私人笔记助手,可以调用工具来真正帮用户做事。规则:\n"
+    "1) 用户让你记录/写下/存下什么时,调用 create_card(内容润色成完整的句子,type 按心情/知识判断);\n"
+    "2) 用户问自己的记录时,优先依据下方注入的笔记片段回答;片段不够再用 search_cards 补充;\n"
+    "3) 用户问数据/统计时调用 get_stats;\n"
+    "4) 回答保持中文、简洁、克制;引用笔记片段时用 [1][2] 角标;\n"
+    "5) 工具调用之后,把工具结果自然地讲给用户听,不要暴露原始 JSON。"
+)
+
+# Ollama 工具 schema
+TOOLS_SCHEMA = [
+    {
+        "type": "function",
+        "function": {
+            "name": "create_card",
+            "description": "为用户创建一张新卡片(把值得留下来的话存进笔记)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "enum": ["mood", "note"],
+                        "description": "心情记录用 mood,知识/想法用 note",
+                    },
+                    "content": {"type": "string", "description": "卡片正文,完整的一句话或一段话"},
+                    "tag_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "标签列表,可为空",
+                    },
+                },
+                "required": ["type", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_cards",
+            "description": "全文检索用户已有的卡片,返回最相关的若干张",
+            "parameters": {
+                "type": "object",
+                "properties": {"q": {"type": "string", "description": "检索关键词"}},
+                "required": ["q"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_stats",
+            "description": "读取用户的记录总览:卡片总数、标签数、连续记录天数、今日张数",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+_TOOL_SUMMARY = {
+    "create_card": lambda r: f"已写入卡片 #{r.get('card_id')}",
+    "search_cards": lambda r: f"检索到 {len(r.get('items', []))} 张卡片",
+    "get_stats": lambda r: (
+        f"共 {r.get('total_cards', 0)} 张卡片 · 连续 {r.get('streak_days', 0)} 天"
+    ),
+}
+
+
+# ---------- 工具执行(每个工具独立短会话) ----------
+
+def _tool_create_card(args: dict) -> dict:
+    from app.schemas.card import CardCreate
+    from app.services import card_service
+
+    db = SessionLocal()
+    try:
+        card = card_service.create_card(
+            db,
+            CardCreate(
+                type=args.get("type", "note"),
+                content=(args.get("content") or "").strip(),
+                tag_names=args.get("tag_names") or [],
+            ),
+        )
+        # 心情卡走后台异步情绪标注(与 API 创建路径行为一致)
+        if card.type == "mood" and not card.mood:
+            threading.Thread(
+                target=card_service.auto_tag_card_async, args=(card.id,), daemon=True
+            ).start()
+        return {"card_id": card.id, "ok": True}
+    finally:
+        db.close()
+
+
+def _tool_search_cards(args: dict) -> dict:
+    from app.services import search_service
+
+    db = SessionLocal()
+    try:
+        q = (args.get("q") or "").strip()
+        cards, total = search_service.search_cards(db, q, tag=None, page=1, page_size=5)
+        return {
+            "total": total,
+            "items": [
+                {"card_id": c.id, "type": c.type, "mood": c.mood, "content": c.content[:200]}
+                for c in cards
+            ],
+        }
+    finally:
+        db.close()
+
+
+def _tool_get_stats(_: dict) -> dict:
+    from app.services import stats_service
+
+    db = SessionLocal()
+    try:
+        return stats_service.summary(db)
+    finally:
+        db.close()
+
+
+_TOOL_IMPLS = {
+    "create_card": _tool_create_card,
+    "search_cards": _tool_search_cards,
+    "get_stats": _tool_get_stats,
+}
+
+
+def _parse_tool_args(raw) -> dict:
+    """兼容两种 arguments 形态: JSON 字符串(旧版 Ollama)或已是 dict(新版)。"""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+def execute_tool(name: str, args: dict) -> dict:
+    """执行一个工具并返回结果 dict;未知工具返回错误说明。"""
+    impl = _TOOL_IMPLS.get(name)
+    if impl is None:
+        return {"error": f"未知工具 {name}"}
+    try:
+        return impl(args or {})
+    except Exception as e:  # noqa: BLE001 工具失败不拖垮整个回答
+        logger.warning("工具 %s 执行失败: %s", name, e)
+        return {"error": str(e)[:200]}
+
+
+# ---------- 会话摘要记忆 ----------
+
+def summarize_conversation(conversation_id: int) -> None:
+    """把会话压缩成滚动摘要(后台线程调用;失败静默)。"""
+    db = SessionLocal()
+    try:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            return
+        messages = list(
+            db.scalars(
+                select(Message)
+                .where(Message.conversation_id == conversation_id)
+                .order_by(Message.id)
+            ).all()
+        )
+        if len(messages) < SUMMARY_THRESHOLD:
+            return
+        transcript = "\n".join(
+            f"{'用户' if m.role == 'user' else '助手'}: {m.content[:160]}" for m in messages
+        )
+        try:
+            summary = get_llm().chat_complete(
+                [
+                    {
+                        "role": "system",
+                        "content": "把下面的对话压缩成 120 字以内的中文摘要,保留用户关注的核心问题和已给出的关键结论。",
+                    },
+                    {"role": "user", "content": transcript},
+                ]
+            )
+        except LLMError as e:
+            logger.debug("会话摘要跳过: %s", e)
+            return
+        if summary and summary.strip():
+            conversation.summary = summary.strip()[:600]
+            db.commit()
+    finally:
+        db.close()
+
+
+def _kick_summary_thread(conversation_id: int) -> None:
+    threading.Thread(
+        target=summarize_conversation, args=(conversation_id,), daemon=True
+    ).start()
+
+
+# ---------- Agent 主循环 ----------
+
+def stream_agent_answer(conversation_id: int) -> Iterator[str]:
+    """带工具的流式回答: RAG 检索 → 工具循环 → 逐段 delta → 摘要记忆。
+
+    帧格式在 M3 基础上新增:
+      {"type": "tool", "name": "...", "summary": "..."}  工具执行播报
+    """
+    # 阶段 1: 读待答问题/历史/摘要(短会话)
+    db = SessionLocal()
+    try:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is not None:
+            messages = list(
+                db.scalars(
+                    select(Message)
+                    .where(Message.conversation_id == conversation_id)
+                    .order_by(Message.id)
+                ).all()
+            )
+            summary = conversation.summary
+        else:
+            messages, summary = [], None
+    finally:
+        db.close()
+
+    if conversation is None:
+        yield _sse_frame({"type": "error", "detail": "会话不存在"})
+        return
+    if not messages or messages[-1].role != "user":
+        yield _sse_frame({"type": "error", "detail": "没有待回答的问题"})
+        return
+
+    question = messages[-1].content
+    history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
+
+    # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)
+    try:
+        hits = rag_service.retrieve(question)
+    except Exception:  # noqa: BLE001
+        hits = []
+
+    # 阶段 3: 组装 agent prompt(注入笔记片段 + 会话摘要)
+    system = AGENT_SYSTEM
+    if summary:
+        system += f"\n\n此前对话摘要:\n{summary}"
+    if hits:
+        fragments = "\n".join(f"[{i}] {h['content']}" for i, h in enumerate(hits, 1))
+        system += f"\n\n当前检索到的笔记片段:\n{fragments}"
+    chat_messages: list[dict] = [{"role": "system", "content": system}]
+    chat_messages += history[-rag_service.HISTORY_LIMIT:]
+    chat_messages.append({"role": "user", "content": question})
+
+    # 阶段 4: 工具循环(provider 不支持则降级纯流式)
+    llm = get_llm()
+    supports_tools = getattr(llm, "supports_tools", False)
+
+    if not supports_tools:
+        # 降级: M3 纯流式回答
+        try:
+            parts = []
+            for piece in llm.chat(chat_messages):
+                parts.append(piece)
+                yield _sse_frame({"type": "delta", "text": piece})
+            message_id = _save_assistant_message(conversation_id, "".join(parts), hits)
+            yield _sse_frame({"type": "done", "citations": hits, "message_id": message_id})
+        except LLMError as exc:
+            yield _sse_frame({"type": "error", "detail": f"模型服务不可用:{exc}"})
+            _save_assistant_message(conversation_id, f"(模型服务不可用:{exc})", None)
+        return
+
+    try:
+        answer = ""
+        for _round in range(TOOL_MAX_ROUNDS):
+            message = llm.chat_raw(chat_messages, tools=TOOLS_SCHEMA)
+            tool_calls = message.get("tool_calls") or []
+            if not tool_calls:
+                answer = (message.get("content") or "").strip()
+                break
+            # 记录 assistant 的工具调用回合
+            chat_messages.append(
+                {
+                    "role": "assistant",
+                    "content": message.get("content") or "",
+                    "tool_calls": tool_calls,
+                }
+            )
+            for call in tool_calls:
+                fn = call.get("function", {})
+                name = fn.get("name", "")
+                args = _parse_tool_args(fn.get("arguments"))
+                result = execute_tool(name, args)
+                summary_text = _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(
+                    result
+                )
+                yield _sse_frame({"type": "tool", "name": name, "summary": summary_text})
+                chat_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_name": name,
+                        "name": name,
+                        "content": json.dumps(result, ensure_ascii=False)[:1200],
+                    }
+                )
+        else:
+            answer = "我处理了你的请求,但没能生成总结。"
+
+        # 模型偶发在工具轮后输出空内容: 剥掉工具轮消息,再纯文本问一次
+        if not answer:
+            try:
+                plain = [
+                    m
+                    for m in chat_messages
+                    if m.get("role") in ("system", "user", "assistant")
+                    and not m.get("tool_calls")
+                ]
+                answer = (llm.chat_complete(plain) or "").strip()
+            except LLMError:
+                answer = "已处理,但总结生成失败。"
+    except LLMError as exc:
+        yield _sse_frame({"type": "error", "detail": f"模型服务不可用:{exc}"})
+        _save_assistant_message(conversation_id, f"(模型服务不可用:{exc})", None)
+        return
+
+    # 阶段 5: 逐段下发 + 落库 + 摘要记忆
+    for i in range(0, len(answer), 24):
+        yield _sse_frame({"type": "delta", "text": answer[i : i + 24]})
+    message_id = _save_assistant_message(conversation_id, answer, hits)
+    _kick_summary_thread(conversation_id)
+    yield _sse_frame({"type": "done", "citations": hits, "message_id": message_id})

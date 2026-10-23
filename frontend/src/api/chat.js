@@ -23,12 +23,13 @@ export function reindex() {
 /**
  * SSE 流式读取回答。
  * @param {number} conversationId 会话 id
- * @param {{onDelta, onDone, onError}} handlers 逐帧回调
+ * @param {{onDelta, onTool, onDone, onError, signal}} handlers 逐帧回调与中断信号
  */
-export async function streamAnswer(conversationId, { onDelta, onDone, onError }) {
+export async function streamAnswer(conversationId, { onDelta, onDone, onError, signal }) {
   try {
     const resp = await fetch(`/api/chat/${conversationId}/stream`, {
-      headers: { Accept: 'text/event-stream' }
+      headers: { Accept: 'text/event-stream' },
+      signal
     })
     if (!resp.ok || !resp.body) {
       throw new Error(`连接失败(${resp.status})`)
@@ -53,6 +54,7 @@ export async function streamAnswer(conversationId, { onDelta, onDone, onError })
           continue
         }
         if (frame.type === 'delta' && onDelta) onDelta(frame.text || '')
+        else if (frame.type === 'tool' && onTool) onTool(frame)
         else if (frame.type === 'done' && onDone) onDone(frame)
         else if (frame.type === 'error' && onError) onError(frame.detail || '未知错误')
       }

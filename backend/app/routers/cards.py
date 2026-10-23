@@ -1,6 +1,6 @@
 """卡片路由。"""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -11,8 +11,12 @@ router = APIRouter(prefix="/api", tags=["cards"])
 
 
 @router.post("/cards", response_model=CardOut, status_code=201)
-def create_card(payload: CardCreate, db: Session = Depends(get_db)):
-    return card_service.create_card(db, payload)
+def create_card(payload: CardCreate, background: BackgroundTasks, db: Session = Depends(get_db)):
+    card = card_service.create_card(db, payload)
+    # 心情卡未手选情绪 → 后台由 LLM 标注(本地推理 30-110s,不阻塞响应)
+    if card.type == "mood" and not card.mood:
+        background.add_task(card_service.auto_tag_card_async, card.id)
+    return card
 
 
 @router.get("/cards", response_model=CardPage)

@@ -17,6 +17,9 @@ class LLMError(Exception):
 class LLMProvider(ABC):
     """所有 provider 必须实现的统一接口。"""
 
+    #: 是否支持工具调用(M6 Agent 探测用;子类按能力覆写)
+    supports_tools: bool = False
+
     @abstractmethod
     def chat(self, messages: list[dict]) -> Iterator[str]:
         """流式对话：逐段 yield 助手回复的文本片段。
@@ -27,6 +30,13 @@ class LLMProvider(ABC):
     @abstractmethod
     def chat_complete(self, messages: list[dict]) -> str:
         """非流式对话：一次性返回完整回复文本（内部拼接流式或走 stream:false）。"""
+
+    def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """带工具的非流式对话：返回 provider 原始 message dict(可能含 tool_calls)。
+
+        默认不支持工具调用(M6 Agent 会探测并降级为纯文本)。
+        """
+        raise LLMError(f"{type(self).__name__} 不支持工具调用")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """向量化一批文本，返回与输入等长的向量列表（各 provider 自行实现，可选）。"""

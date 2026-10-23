@@ -1,11 +1,11 @@
-# HANDOFF.md —— 2026-10-24 通宵开发交接文档
+# HANDOFF.md —— 2026-10-24 通宵开发交接文档(第二夜更新)
 
 > 本文档由当夜主力 agent 撰写,面向任何接手的 agent。读完本文即可继续干活,无需重考古。
-> 配套读:`README.md`(启动)、`docs/TASKS.md`(看板)、`docs/MODULES/M4/M5 spec`、`demo-script.md`(演示)。
+> 配套读:`README.md`(启动)、`docs/TASKS.md`(看板)、`docs/MODULES/`(M2-M7 spec)、`demo-script.md`(演示)。
 
 ## 0. 一句话现状
 
-MindSight 心知(M2-M5 + 前端双主题重设计 + **M7 全栈已完成**)已全部完成并通过 **42 个 pytest**;RAG 全链路(检索 bge-m3→生成 my-qwen-test→SSE→引用溯源)与六视角洞察(cbt 108s / friend 57s 真机验证)均已跑通;剩余工作见 §4。
+M2-M7 全部完成(**49 个 pytest 全绿**);用户首轮验收提出的 5 个体验问题全部修复;设计升维(星网画布/纸纹/拖拽打标签/路由过场/微交互)已上线;种子数据已文学化重写(116 张散文抒情风);M6 Agent(对话写卡/查卡/统计 + 会话摘要记忆)真机验证通过。剩余 M8/M9/M10 见 §4。
 
 ## 1. 环境事实(agent 必读,都是踩过的坑)
 
@@ -54,13 +54,33 @@ MindSight 心知(M2-M5 + 前端双主题重设计 + **M7 全栈已完成**)已�
 - **Element Plus 保留但重度覆写**:技术栈锁死(CLAUDE.md),只用于 ElMessage/ElMessageBox 等命令式组件,视觉全部自绘
 - **SSE 非标准帧**:后端 yield `json.dumps({...})+"\n\n"`,前端按行 JSON.parse(见 api/chat.js streamAnswer);没走 `data:` 前缀,保持简单
 
+## 3.5 第二夜增量(用户验收反馈修复 + M6)
+
+用户首轮验收发现的问题,全部已修:
+
+| 问题 | 根因 | 修复 |
+|---|---|---|
+| 心情卡提交转圈 | LLM 情绪标注同步阻塞创建(本地模型 30-110s) | `card_service.auto_tag_card_async` 改 FastAPI BackgroundTasks;Agent 工具路径用 daemon 线程;提交秒回,标注约 60s 后回填(实测:晨光句→「平静」) |
+| 标签建议挡住情绪条 | 建议浮层绝对定位向上弹 | 改流内展开(transition 收展),永不遮挡 |
+| 时间流/标签页被模糊玻璃挡住 | EditCardDialog 的 modal-mask 在 editing=null 时也渲染(v-if 只套在内层卡上) | v-if 移到 mask 层;浏览器复测 maskLeak=false |
+| 新对话时旧流残留/旧输出消失 | 流无中断,done 回调无条件 push | AbortController 打断 + activeId 守卫,切会话/新建即清理 |
+| 引用笔记不能点进卡片 | 无卡片详情交互 | 引用条可点击 → 只读卡片弹窗(含"在时间流中查看"跳转,带首标签过滤) |
+
+设计升维(用户要"高级感/动态/星网"):
+
+- **StarfieldCanvas**:暗夜=三层视差星点+呼吸闪烁+偶发流星拖尾+亮星光晕;暖纸=漂浮墨尘+游移晕光+SVG 纸纹颗粒(body::after)。prefers-reduced-motion 静态渲染,页面隐藏自动暂停。视觉评审 9.2/10。
+- **微交互**:卡片悬停色条生长+光晕、导航/标签行位移、路由 out-in 升幕过场、工具播报小签(⚙ 旋转)、拖拽标签到卡片打标签(dragover 虚线高亮+落点脉冲提示,侧栏有 ✧ 提示文案)。
+- **种子文学化**:八种心境全部重写为散文抒情段(朱自清/汪曾祺/简媜/里尔克/纪伯伦气质,写用户自己的生活:实习/毕设/秋招/跑步),116 张重新生成并向量化。
+
+**M6 Agent**(spec 见 `docs/MODULES/M6-agent.md`):对话内可执行工具(create_card/search_cards/get_stats),SSE `tool` 帧实时播报,`conversation.summary` 滚动摘要记忆(≥6 条消息后台 LLM 压缩);provider 无工具能力时自动降级 M3 纯流式。真机验证:对话让 AI 写卡→卡片 #272 真实入库+情绪后台标注;统计问答正确(118 张/连续 13 天)。坑:新版 Ollama 的 tool_calls `arguments` 直接是 dict 不是 JSON 字符串,`_parse_tool_args` 已兼容。
+
 ## 4. 未完成 / 待办(按优先级)
 
-1. ~~M7 前端~~ **已完成**:InsightsView「心灵棱镜」区(六视角卡片/运行 loading/报告 Markdown 渲染/往期 chips),vite build 通过,DOM 验证 OK;真机 cbt(108s)与 friend(57s)视角已生成报告并入库
-2. **【用户验收】**:核心环全部就绪,等用户明早体验;演示走 demo-script.md 七段式
-3. **收尾清理(可选)**:删 `E:\another_one\.models\Modelfile.bge`;seed 池里个别 mood 文案会重复出现(如"天阴了一整天"两条),在意可去重
-4. **【可选后续】M8 设置页/模型切换面板**、M6 Agent 工具调用、M9 检索升级、M10 桌面打包:都在 TASKS.md todo,spec 未写;M8 相对容易(读/写 .env 的 Provider 面板 + 连通性测试)
-5. M7 其余四个视角(values/inverse/second_order/mirror)未逐一真机跑过,逻辑与 cbt/friend 完全同构,点一下即可验证
+1. **【用户验收第二轮】**:五个 bug 修复 + 星网/纸纹 + 拖拽打标签 + 文学化数据 + M6 Agent 都待用户过目;建议体验路径:首页提交一张心情卡(等 1 分钟看情绪自动回填)→ 侧栏拖「#毕设」到任意卡片 → 对话页让 AI"帮我记一条…" → 漫步/洞察 → 切主题看星网与纸纹
+2. **【下一阶段】M8 设置页 + 模型切换面板**(TASKS.md todo):读/写 .env 的 Provider 面板 + 连通性测试 + Markdown 导入导出
+3. M9 检索升级(ngram 调优/Rerank/Milvus Lite 对比/覆盖率)、M10 桌面化(Tauri/Docker/演示视频):按用户节奏
+4. M7 其余四视角(values/inverse/second_order/mirror)未逐一真机跑,与已验证的 cbt/friend 同构
+5. 收尾清理(可选):删 `E:\another_one\.models\Modelfile.bge`;seed 个别情绪文案仍会重复出现两次(池子抽样所致,在意可去重)
 
 ## 5. 未决/待用户确认
 

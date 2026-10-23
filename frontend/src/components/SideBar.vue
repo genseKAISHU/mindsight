@@ -29,6 +29,12 @@ function goTag(tag) {
   router.push({ path: '/timeline', query: { tag: tag.name } })
 }
 
+/* 拖拽打标签: 标签行作为拖拽源 */
+function onTagDragStart(e, tag) {
+  e.dataTransfer.setData('application/x-mindsight-tag', tag.name)
+  e.dataTransfer.effectAllowed = 'copy'
+}
+
 const visibleTags = ref([])
 watch(
   () => [appState.tags, tagFilter.value],
@@ -96,8 +102,11 @@ onMounted(() => {
           v-for="tag in visibleTags"
           :key="tag.id"
           class="tag-row"
+          draggable="true"
           :class="{ 'tag-active': route.query.tag === tag.name }"
+          :title="`点击筛选 · 拖到卡片上打标签`"
           @click="goTag(tag)"
+          @dragstart="onTagDragStart($event, tag)"
         >
           <span class="tag-hash">#</span>
           <span class="tag-name">{{ tag.name }}</span>
@@ -105,6 +114,9 @@ onMounted(() => {
         </button>
         <p v-if="appState.loaded && visibleTags.length === 0" class="tag-empty text-faint">
           {{ tagFilter ? '没有匹配的标签' : '还没有标签,写卡片时加上一个吧' }}
+        </p>
+        <p v-if="appState.loaded && visibleTags.length" class="tag-tip text-faint">
+          ✧ 标签可拖到卡片上
         </p>
       </div>
     </div>
@@ -337,14 +349,26 @@ onMounted(() => {
   font-family: var(--font-body);
   font-size: 13.5px;
   color: var(--ink-2);
-  cursor: pointer;
+  cursor: grab;
   text-align: left;
-  transition: background var(--dur-fast), color var(--dur-fast);
+  transition: background var(--dur-fast), color var(--dur-fast), transform var(--dur-fast) var(--ease-out);
 }
 
 .tag-row:hover {
   background: var(--bg-hover);
   color: var(--ink);
+  transform: translateX(3px);
+}
+
+.tag-row:active {
+  cursor: grabbing;
+}
+
+.tag-tip {
+  font-size: 11px;
+  padding: 10px 10px 4px;
+  letter-spacing: 0.06em;
+  opacity: 0.8;
 }
 
 .tag-active {

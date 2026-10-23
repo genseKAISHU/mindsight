@@ -12,6 +12,7 @@ import EmptyState from '../components/EmptyState.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { listCards, deleteCard } from '../api/cards'
 import { notifyCardChanged } from '../store/appState'
+import { applyDroppedTag } from '../composables/useTagDrop'
 import { friendlyDate, dayKey } from '../utils/time'
 
 const route = useRoute()
@@ -112,6 +113,13 @@ function onSaved(updated) {
   notifyCardChanged()
 }
 
+function onTagDropped(card, tag) {
+  applyDroppedTag(card, tag, (updated) => {
+    const i = cards.value.findIndex((c) => c.id === updated.id)
+    if (i >= 0) cards.value[i] = updated
+  })
+}
+
 onMounted(() => {
   load()
   observer = new IntersectionObserver(
@@ -168,6 +176,7 @@ onUnmounted(() => observer?.disconnect())
           @edit="editing = $event"
           @delete="onDelete"
           @click-tag="(t) => (tagFilter = t)"
+          @tag-dropped="(t) => onTagDropped(card, t)"
         />
       </div>
     </section>

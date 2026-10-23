@@ -20,6 +20,11 @@ class Conversation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.now, nullable=False
     )
+    summary: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        comment="会话滚动摘要(M6 记忆):消息变多后由 LLM 压缩,注入后续 prompt",
+    )
 
     messages: Mapped[list[Message]] = relationship(
         back_populates="conversation",

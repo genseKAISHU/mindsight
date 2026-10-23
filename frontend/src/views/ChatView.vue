@@ -7,7 +7,9 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
 import EmptyState from '../components/EmptyState.vue'
+import NoteCard from '../components/NoteCard.vue'
 import { askQuestion, listConversations, getConversation, streamAnswer } from '../api/chat'
+import { getCard } from '../api/cards'
 import { renderMarkdown } from '../utils/md'
 import { relativeTime } from '../utils/time'
 
@@ -19,9 +21,12 @@ const sending = ref(false)
 const streaming = ref(false)
 const streamText = ref('')
 const streamCitations = ref([])
+const streamTools = ref([])
 const errorMsg = ref('')
 const scrollBody = ref(null)
 const showCite = ref({}) // message_id -> bool 展开引用卡
+const viewingCard = ref(null) // 引用点击 → 只读卡片弹窗
+let streamAbort = null
 
 const suggestions = ['我最近的心情怎么样?', '关于 RAG 我记过什么?', '帮我回顾这周的工作', '我最常焦虑的是什么?']
 
@@ -36,20 +41,32 @@ async function loadConversations() {
   }
 }
 
-function newConversation() {
-  activeId.value = null
-  messages.value = []
+/** 打断进行中的流,并清空所有流式状态 */
+function abortStream() {
+  streamAbort?.abort()
+  streamAbort = null
+  sending.value = false
+  streaming.value = false
   streamText.value = ''
   streamCitations.value = []
+  streamTools.value = []
+}
+
+function newConversation() {
+  abortStream()
+  activeId.value = null
+  messages.value = []
   errorMsg.value = ''
 }
 
 async function openConversation(id) {
-  if (streaming.value) return
+  if (id === activeId.value) return
+  abortStream()
   activeId.value = id
   errorMsg.value = ''
   try {
     const { data } = await getConversation(id)
+    if (activeId.value !== id) return // 期间又切走了
     messages.value = data.messages
     await nextTick()
     scrollToBottom()
@@ -68,38 +85,70 @@ async function send(text) {
   scrollToBottom()
   try {
     const { data } = await askQuestion({ question, conversation_id: activeId.value })
-    activeId.value = data.conversation_id
+    const convId = data.conversation_id
+    activeId.value = convId
     sending.value = false
     streaming.value = true
     streamText.value = ''
     streamCitations.value = []
-    await streamAnswer(data.conversation_id, {
+    streamTools.value = []
+    streamAbort = new AbortController()
+    const myAbort = streamAbort
+    await streamAnswer(convId, {
+      signal: myAbort.signal,
       onDelta(t) {
+        if (myAbort.signal.aborted) return
         streamText.value += t
         scrollToBottom()
       },
-      onDone(frame) {
-        streamCitations.value = frame.citations || []
-        messages.value.push({
-          id: frame.message_id,
-          role: 'assistant',
-          content: streamText.value,
-          citations: frame.citations || []
-        })
-        streamText.value = ''
-        streaming.value = false
-        loadConversations()
+      onTool(frame) {
+        if (myAbort.signal.aborted) return
+        streamTools.value.push({ name: frame.name, summary: frame.summary })
         scrollToBottom()
       },
+      onDone(frame) {
+        if (myAbort.signal.aborted) return
+        // 用户可能已切到别的会话: 只在仍停留本会话时把回答落到界面
+        if (activeId.value === convId) {
+          messages.value.push({
+            id: frame.message_id,
+            role: 'assistant',
+            content: streamText.value,
+            citations: frame.citations || [],
+            tools: [...streamTools.value]
+          })
+          streamText.value = ''
+          streaming.value = false
+          scrollToBottom()
+        }
+        loadConversations()
+      },
       onError(detail) {
+        if (myAbort.signal.aborted) return
         errorMsg.value = detail
         streaming.value = false
       }
     })
   } catch (e) {
+    if (!/abort/i.test(e?.message || '')) {
+      errorMsg.value = e.message
+    }
     sending.value = false
     streaming.value = false
-    errorMsg.value = e.message
+  } finally {
+    if (streamAbort && !streamAbort.signal.aborted) {
+      /* 保留 controller 供后续 abort */
+    }
+  }
+}
+
+/** 引用角标 → 打开只读卡片 */
+async function openCiteCard(cardId) {
+  try {
+    const { data } = await getCard(cardId)
+    viewingCard.value = data
+  } catch (e) {
+    ElMessage.error(e.message)
   }
 }
 
@@ -165,6 +214,11 @@ onMounted(loadConversations)
           </div>
           <div v-else class="row ai">
             <div class="ai-head"><span class="ai-mark">心</span><span class="ai-name">心知</span></div>
+            <div v-if="m.tools && m.tools.length" class="tool-chips">
+              <span v-for="(t, ti) in m.tools" :key="ti" class="tool-chip">
+                <i class="tool-gear">⚙</i>{{ t.summary }}
+              </span>
+            </div>
             <div class="bubble-ai md-body" v-html="renderMarkdown(m.content)"></div>
             <!-- 引用角标条 -->
             <div v-if="m.citations && m.citations.length" class="cite-bar">
@@ -174,10 +228,16 @@ onMounted(loadConversations)
               </button>
               <transition name="expand">
                 <div v-if="showCite[m.id]" class="cite-cards">
-                  <div v-for="(c, i) in m.citations" :key="c.card_id" class="cite-card">
+                  <button
+                    v-for="(c, i) in m.citations"
+                    :key="c.card_id"
+                    class="cite-card"
+                    title="点击查看整张卡片"
+                    @click="openCiteCard(c.card_id)"
+                  >
                     <span class="cite-no mono">[{{ i + 1 }}]</span>
                     <span class="cite-text">{{ c.content.slice(0, 90) }}{{ c.content.length > 90 ? '…' : '' }}</span>
-                  </div>
+                  </button>
                 </div>
               </transition>
             </div>
@@ -187,6 +247,11 @@ onMounted(loadConversations)
         <!-- 流式中的气泡 -->
         <div v-if="streaming || sending" class="row ai">
           <div class="ai-head"><span class="ai-mark">心</span><span class="ai-name">心知</span></div>
+          <transition-group name="tool" tag="div" class="tool-chips" v-if="streamTools.length">
+            <span v-for="(t, ti) in streamTools" :key="ti" class="tool-chip">
+              <i class="tool-gear">⚙</i>{{ t.summary }}
+            </span>
+          </transition-group>
           <div class="bubble-ai md-body">
             <template v-if="streamText">
               <span v-html="renderMarkdown(streamText)"></span><span class="stream-caret"></span>
@@ -197,6 +262,33 @@ onMounted(loadConversations)
 
         <p v-if="errorMsg" class="stream-error">⚠ {{ errorMsg }}</p>
       </div>
+
+      <!-- 引用卡片只读查看弹窗 -->
+      <teleport to="body">
+        <div v-if="viewingCard" class="modal-mask" @click.self="viewingCard = null">
+          <div class="cite-viewer">
+            <header class="cv-head">
+              <span class="cv-title font-display">引用卡片</span>
+              <button class="cv-close" @click="viewingCard = null"><AppIcon name="close" :size="16" /></button>
+            </header>
+            <NoteCard :card="viewingCard" :compact="false" class="cv-card" />
+            <footer class="cv-foot">
+              <span class="cv-time mono">
+                {{ new Date(viewingCard.created_at).toLocaleString('zh-CN', { hour12: false }) }}
+              </span>
+              <button
+                class="cv-link"
+                @click="
+                  $router.push({ path: '/timeline', query: viewingCard.tag_names?.length ? { tag: viewingCard.tag_names[0] } : {} });
+                  viewingCard = null
+                "
+              >
+                在时间流中查看 →
+              </button>
+            </footer>
+          </div>
+        </div>
+      </teleport>
 
       <!-- 输入区 -->
       <footer class="chat-input-wrap">
@@ -445,6 +537,46 @@ onMounted(loadConversations)
   letter-spacing: 0.1em;
 }
 
+/* 工具调用播报小签 */
+.tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 8px;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--bg-sunken);
+  border: 1px dashed var(--line-strong);
+  border-radius: 99px;
+  padding: 3px 12px;
+  letter-spacing: 0.04em;
+}
+
+.tool-gear {
+  font-style: normal;
+  color: var(--primary);
+  animation: gear-spin 3.2s linear infinite;
+}
+
+@keyframes gear-spin {
+  to { transform: rotate(360deg); }
+}
+
+.tool-enter-active {
+  transition: all var(--dur-mid) var(--ease-spring);
+}
+
+.tool-enter-from {
+  opacity: 0;
+  transform: translateY(6px) scale(0.9);
+}
+
 .bubble-ai {
   max-width: 92%;
   background: var(--bg-raised);
@@ -525,8 +657,110 @@ onMounted(loadConversations)
   border-radius: var(--radius-sm);
   padding: 7px 10px;
   font-size: 12.5px;
+  font-family: var(--font-body);
   color: var(--ink-2);
   line-height: 1.65;
+  cursor: pointer;
+  text-align: left;
+  transition: all var(--dur-fast);
+}
+
+.cite-card:hover {
+  border-color: var(--primary);
+  color: var(--ink);
+  transform: translateX(2px);
+}
+
+/* 引用查看弹窗 */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--overlay);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  animation: mask-in 200ms var(--ease-out);
+}
+
+@keyframes mask-in {
+  from { opacity: 0; }
+}
+
+.cite-viewer {
+  width: min(620px, 100%);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 16px 18px 14px;
+  animation: card-pop 260ms var(--ease-spring);
+}
+
+@keyframes card-pop {
+  from { opacity: 0; transform: translateY(16px) scale(0.97); }
+}
+
+.cv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.cv-title {
+  font-size: 15px;
+  letter-spacing: 0.1em;
+  color: var(--ink-2);
+}
+
+.cv-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.cv-close:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.cv-card {
+  box-shadow: none;
+}
+
+.cv-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.cv-time {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.cv-link {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-family: var(--font-body);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.cv-link:hover {
+  background: var(--primary-soft);
 }
 
 .cite-no {

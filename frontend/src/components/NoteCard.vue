@@ -3,7 +3,7 @@
  * 笔记卡片: 心情卡与知识卡共用。
  * 左缘色条区分类型(知识=洒金,心情=情绪色),悬浮时轻浮起。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import AppIcon from './icons/AppIcons.vue'
 import { moodColor, isKnownMood } from '../constants/moods'
 import { relativeTime, clockTime, isToday } from '../utils/time'
@@ -20,7 +20,31 @@ const props = defineProps({
   highlight: { type: String, default: '' }
 })
 
-defineEmits(['edit', 'delete', 'click-tag'])
+const emit = defineEmits(['edit', 'delete', 'click-tag', 'tag-dropped'])
+
+/* —— 拖标签到卡片上打标签 —— */
+const dropOn = ref(false)
+const hovering = ref(false)
+
+function onDragOver(e) {
+  const types = e.dataTransfer?.types || []
+  if (!types.includes('application/x-mindsight-tag')) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'copy'
+  dropOn.value = true
+}
+
+function onDragLeave() {
+  dropOn.value = false
+}
+
+function onDrop(e) {
+  dropOn.value = false
+  const tag = e.dataTransfer.getData('application/x-mindsight-tag')
+  if (tag && !props.card.tag_names.includes(tag)) {
+    emit('tag-dropped', tag)
+  }
+}
 
 const isMood = computed(() => props.card.type === 'mood')
 
@@ -48,10 +72,14 @@ const segments = computed(() => {
 <template>
   <article
     class="note-card card-enter"
-    :class="{ compact }"
+    :class="{ compact, 'drop-target': dropOn }"
     :style="{ animationDelay: `${Math.min(index, 12) * 45}ms` }"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
   >
     <span class="stripe" :style="{ background: stripeColor }"></span>
+    <span v-if="dropOn" class="drop-hint">松手打上标签</span>
 
     <div class="card-body">
       <header class="card-head">
@@ -112,16 +140,12 @@ export default { name: 'NoteCard' }
 }
 
 .note-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
   box-shadow: var(--shadow-md);
   border-color: var(--line-strong);
 }
 
-.note-card.compact {
-  padding: 12px 14px 10px 22px;
-}
-
-/* 左缘色条: 类型的呼吸 */
+/* 悬停时左缘色条轻轻生长 */
 .stripe {
   position: absolute;
   left: 10px;
@@ -130,6 +154,39 @@ export default { name: 'NoteCard' }
   width: 4px;
   border-radius: 4px;
   opacity: 0.85;
+  transition: top var(--dur-mid) var(--ease-out), bottom var(--dur-mid) var(--ease-out), box-shadow var(--dur-mid);
+}
+
+.note-card:hover .stripe {
+  top: 12px;
+  bottom: 11px;
+  box-shadow: 0 0 10px -1px currentColor;
+}
+
+/* 拖标签落点态 */
+.drop-target {
+  outline: 2px dashed var(--primary);
+  outline-offset: 3px;
+  background: color-mix(in srgb, var(--bg-raised) 88%, var(--primary-soft));
+}
+
+.drop-hint {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 2px 10px;
+  border-radius: 99px;
+  pointer-events: none;
+  animation: hint-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes hint-pulse {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 1; }
 }
 
 .card-body {

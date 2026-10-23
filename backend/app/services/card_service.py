@@ -52,9 +52,6 @@ def _sync_vector_remove(card_id: int) -> None:
 
 def create_card(db: Session, data: CardCreate) -> Card:
     mood = normalize_mood(data.mood)
-    # 心情卡未手选情绪 → LLM 自动标注(失败则留空,可手工补)
-    if data.type == "mood" and not mood:
-        mood = auto_tag_mood(data.content)
     card = Card(type=data.type, content=data.content, mood=mood)
     card.tags = _get_or_create_tags(db, data.tag_names)
     db.add(card)
@@ -62,6 +59,29 @@ def create_card(db: Session, data: CardCreate) -> Card:
     db.refresh(card)
     _sync_vector_upsert(card)
     return card
+
+
+def auto_tag_card_async(card_id: int) -> None:
+    """后台任务:心情卡情绪缺省时由 LLM 补标注。
+
+    本地模型推理需要 30-110 秒,绝不能阻塞创建请求;失败静默留空。
+    """
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        card = db.get(Card, card_id)
+        if card is None or card.type != "mood" or card.mood:
+            return
+        mood = auto_tag_mood(card.content)
+        if not mood:
+            return
+        card.mood = mood
+        db.commit()
+    except Exception as e:  # noqa: BLE001 后台任务,任何失败不影响主流程
+        logger.debug("情绪后台标注失败: %s", e)
+    finally:
+        db.close()
 
 
 def get_card(db: Session, card_id: int) -> Card:

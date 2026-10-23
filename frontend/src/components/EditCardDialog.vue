@@ -74,8 +74,8 @@ async function save() {
 
 <template>
   <teleport to="body">
-    <div class="modal-mask" @click.self="emit('close')" @keydown="esc">
-      <div v-if="card" class="modal-card" role="dialog" aria-modal="true">
+    <div v-if="card" class="modal-mask" @click.self="emit('close')" @keydown="esc">
+      <div class="modal-card" role="dialog" aria-modal="true">
         <header class="modal-head">
           <div class="type-switch">
             <button class="mbtn" :class="{ on: form.type === 'mood' }" @click="form.type = 'mood'">心情卡</button>

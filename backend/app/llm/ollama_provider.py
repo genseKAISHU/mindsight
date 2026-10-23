@@ -22,6 +22,8 @@ class OllamaProvider(LLMProvider):
     base_url / model 每次调用时从 config 读取，方便测试与环境切换。
     """
 
+    supports_tools: bool = True
+
     def _base_url(self) -> str:
         return config.OLLAMA_BASE_URL.rstrip("/")
 
@@ -75,6 +77,29 @@ class OllamaProvider(LLMProvider):
         if "error" in data:
             raise LLMError(f"Ollama 错误: {data['error']}")
         return data.get("message", {}).get("content", "")
+
+    def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """带工具的非流式对话(Ollama /api/chat stream:false)。
+
+        返回原始 message dict:{"role","content","tool_calls"?};异常统一 LLMError。
+        """
+        url = f"{self._base_url()}/api/chat"
+        payload: dict = {"model": self._model(), "messages": messages, "stream": False}
+        if tools:
+            payload["tools"] = tools
+        try:
+            resp = httpx.post(url, json=payload, timeout=CHAT_TIMEOUT)
+        except httpx.HTTPError as exc:
+            raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
+        if resp.status_code != 200:
+            raise LLMError(f"Ollama 返回 {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        if "error" in data:
+            raise LLMError(f"Ollama 错误: {data['error']}")
+        message = data.get("message") or {}
+        if not isinstance(message, dict):
+            raise LLMError("Ollama 返回的 message 结构异常")
+        return message
 
     # ---------- 向量化 ----------
 

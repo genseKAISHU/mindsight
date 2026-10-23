@@ -170,17 +170,24 @@ async function submit() {
           @keydown.delete="tags.length && !tagInput && removeTag(tags.length - 1)"
         />
       </div>
-      <div class="suggest-row" v-if="focused && (tagInput.trim() || suggestions.length) && suggestions.length">
-        <button v-for="s in suggestions" :key="s.id" class="suggest-btn" @click="addTag(s.name)">
-          #{{ s.name }} <span class="mono s-count">{{ s.count ?? '' }}</span>
-        </button>
-      </div>
       <button class="submit-btn" :disabled="submitting" @click="submit">
         <AppIcon name="send" :size="15" />
         {{ submitting ? '记下…' : '记下' }}
         <kbd class="mono">⌘↵</kbd>
       </button>
     </div>
+
+    <!-- 标签建议: 流内展开,推开下方内容,不遮挡情绪条 -->
+    <transition name="suggest">
+      <div
+        v-if="focused && tagInput.trim() && suggestions.length"
+        class="suggest-row"
+      >
+        <button v-for="s in suggestions" :key="s.id" class="suggest-btn" @click="addTag(s.name)">
+          #{{ s.name }} <span class="mono s-count">{{ s.count ?? '' }}</span>
+        </button>
+      </div>
+    </transition>
   </section>
 </template>
 
@@ -414,19 +421,25 @@ async function submit() {
 }
 
 .suggest-row {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 4px);
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  border: 1px solid var(--line);
+  background: var(--bg-sunken);
+  border: 1px dashed var(--line);
   border-radius: var(--radius-md);
-  padding: 8px 10px;
-  box-shadow: var(--shadow-md);
-  z-index: 20;
+  padding: 7px 9px;
+  margin-top: 9px;
+}
+
+.suggest-enter-active,
+.suggest-leave-active {
+  transition: all var(--dur-fast) var(--ease-out);
+}
+
+.suggest-enter-from,
+.suggest-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .suggest-btn {

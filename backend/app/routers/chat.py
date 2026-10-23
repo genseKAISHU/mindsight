@@ -14,7 +14,7 @@ from app.schemas.chat import (
     ConversationOut,
     MessageOut,
 )
-from app.services import rag_service
+from app.services import agent_service, rag_service
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -47,10 +47,10 @@ def ask_question(payload: ChatAskIn, db: Session = Depends(get_db)):
 
 @router.get("/chat/{conversation_id}/stream")
 def stream_answer(conversation_id: int, db: Session = Depends(get_db)):
-    """SSE 流式回答：delta 帧逐段下发，done 帧携带 citations 与 message_id。"""
+    """SSE 流式回答：M6 Agent 工具循环(带 tool 帧播报),降级为 M3 纯流式。"""
     _get_conversation(db, conversation_id)  # 会话不存在直接 404，不进流
     return StreamingResponse(
-        rag_service.stream_answer(conversation_id),
+        agent_service.stream_agent_answer(conversation_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

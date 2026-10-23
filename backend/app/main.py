@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from app import models  # noqa: F401  确保所有模型注册到 Base.metadata
 from app.database import Base, engine
-from app.migrations import ensure_fulltext_index
+from app.migrations import ensure_conversation_summary, ensure_fulltext_index
 from app.routers import cards, chat, health, insights, review, search, stats, tags
 
 
@@ -16,6 +16,8 @@ async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     # 给 card.content 补 ngram 全文索引（幂等）
     ensure_fulltext_index(engine)
+    # 给 conversation 补 summary 列（M6 会话记忆,幂等）
+    ensure_conversation_summary(engine)
     yield
 
 

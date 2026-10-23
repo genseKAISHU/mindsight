@@ -10,6 +10,7 @@ import EmptyState from '../components/EmptyState.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { listCards, deleteCard } from '../api/cards'
 import { getDailyReview } from '../api/review'
+import { applyDroppedTag } from '../composables/useTagDrop'
 import { notifyCardChanged, appState, refreshTodayCount } from '../store/appState'
 import { friendlyDate, relativeTime } from '../utils/time'
 import { useRoute } from 'vue-router'
@@ -118,6 +119,7 @@ onMounted(() => {
           :index="i"
           @delete="onDelete"
           @click-tag="(t) => $router.push({ path: '/timeline', query: { tag: t } })"
+          @tag-dropped="(t) => applyDroppedTag(card, t, (u) => Object.assign(card, u))"
         />
       </div>
       <EmptyState

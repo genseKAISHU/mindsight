@@ -47,3 +47,36 @@ def ensure_fulltext_index(engine: sa.Engine) -> None:
             )
         )
         conn.commit()
+
+
+def ensure_conversation_summary(engine: sa.Engine) -> None:
+    """幂等地为 conversation 表补 summary 列(M6 会话记忆)。
+
+    create_all 不会给已存在的表加列,因此老库需要这条 ALTER;新库由建表覆盖。
+    """
+
+    with engine.connect() as conn:
+        schema = conn.execute(sa.text("SELECT DATABASE()")).scalar_one()
+        exists = conn.execute(
+            sa.text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE table_schema = :schema AND table_name = 'conversation' "
+                "AND column_name = 'summary'"
+            ),
+            {"schema": schema},
+        ).scalar_one()
+        if exists:
+            return
+        table_exists = conn.execute(
+            sa.text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE table_schema = :schema AND table_name = 'conversation'"
+            ),
+            {"schema": schema},
+        ).scalar_one()
+        if not table_exists:
+            return
+        conn.execute(
+            sa.text("ALTER TABLE conversation ADD COLUMN summary TEXT NULL")
+        )
+        conn.commit()
