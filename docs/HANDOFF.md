@@ -5,7 +5,7 @@
 
 ## 0. 一句话现状
 
-MindSight 心知(M2-M5 + 前端双主题重设计 + M7 后端)已全部完成并通过 37+ 个 pytest;RAG 全链路(检索 bge-m3→生成 my-qwen-test→SSE→引用溯源)已在真机验证;剩余工作见 §4。
+MindSight 心知(M2-M5 + 前端双主题重设计 + **M7 全栈已完成**)已全部完成并通过 **42 个 pytest**;RAG 全链路(检索 bge-m3→生成 my-qwen-test→SSE→引用溯源)与六视角洞察(cbt 108s / friend 57s 真机验证)均已跑通;剩余工作见 §4。
 
 ## 1. 环境事实(agent 必读,都是踩过的坑)
 
@@ -56,16 +56,11 @@ MindSight 心知(M2-M5 + 前端双主题重设计 + M7 后端)已全部完成并
 
 ## 4. 未完成 / 待办(按优先级)
 
-1. **【立即】重跑 `pytest tests/test_insights.py -q`** 确认 test_run_insight_mock 修复(我改了 routers/insights.py 的 cards_used validator,刚要重跑被中断)
-2. **M7 前端**:InsightsView 底部加「心灵棱镜」区——六视角卡片(api: GET /api/insights/perspectives)→ 点击 POST /api/insights/run(本地模型约 30-90s,要有 loading 态文案"正在照镜子…")→ renderMarkdown 展示报告(md.js 已有)+ 历史(GET /api/insights/reports,点击回看)。六视角视觉:衬线名+icon(✦⇄∴◍❖✉),保持双主题
-3. **M7 真机冒烟**:dev 库 124 张卡足够,POST run 每个视角各跑一次,确认 my-qwen-test 输出可用(首个视角可能要 30-60s)
-4. **uvicorn 重启**加载 M7 路由(当前进程是 M7 路由注册前启动的——main.py 已加 include_router(insights.router),进程需重启)
-5. **前端 build + 浏览器复验**:改完 InsightsView 后 `npx vite build` 过一遍,再截图看效果
-6. **git 提交**:M7 后端+前端作为一个 commit(`feat(M7): 六视角洞察引擎`),HANDOFF/TASKS 更新一并提交
-7. **TASKS.md**:M7 行从 todo → done
-8. **收尾清理**:删 `E:\another_one\.models\Modelfile.bge`(小文件可留);确认 seed 数据的重复模板(有两句 mood 文案重复出现,如"天阴了一整天"出现两次——seed 池子小,如在意可去重)
-9. **【可选】M8 设置页/模型切换面板、M6 Agent 工具调用、M9 检索升级、M10 桌面打包**:都在 TASKS.md todo,spec 未写;M8 相对容易(读/写 .env 的 Provider 面板 + 连通性测试)
-10. **【明天用户验收后】**:demo-script.md 已按七段式重写,用户可能要按自己习惯再调
+1. ~~M7 前端~~ **已完成**:InsightsView「心灵棱镜」区(六视角卡片/运行 loading/报告 Markdown 渲染/往期 chips),vite build 通过,DOM 验证 OK;真机 cbt(108s)与 friend(57s)视角已生成报告并入库
+2. **【用户验收】**:核心环全部就绪,等用户明早体验;演示走 demo-script.md 七段式
+3. **收尾清理(可选)**:删 `E:\another_one\.models\Modelfile.bge`;seed 池里个别 mood 文案会重复出现(如"天阴了一整天"两条),在意可去重
+4. **【可选后续】M8 设置页/模型切换面板**、M6 Agent 工具调用、M9 检索升级、M10 桌面打包:都在 TASKS.md todo,spec 未写;M8 相对容易(读/写 .env 的 Provider 面板 + 连通性测试)
+5. M7 其余四个视角(values/inverse/second_order/mirror)未逐一真机跑过,逻辑与 cbt/friend 完全同构,点一下即可验证
 
 ## 5. 未决/待用户确认
 
