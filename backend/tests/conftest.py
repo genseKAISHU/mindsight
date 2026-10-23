@@ -20,6 +20,10 @@ _base_url = make_url(
 _test_url = _base_url.set(database="mindsight_test")
 os.environ["DB_URL"] = _test_url.render_as_string(hide_password=False)
 
+# 测试默认走 mock LLM + 内存向量库: 不依赖 Ollama、不污染开发库 chroma_data
+os.environ.setdefault("LLM_PROVIDER", "mock")
+os.environ.setdefault("CHROMA_MODE", "ephemeral")
+
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 

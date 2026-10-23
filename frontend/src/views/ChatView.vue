@@ -1,5 +1,694 @@
+<script setup>
+/**
+ * 对话页(/chat): 基于个人卡片的 RAG 问答。
+ * 左侧会话列表,主区流式气泡 + 引用溯源。
+ */
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import AppIcon from '../components/icons/AppIcons.vue'
+import EmptyState from '../components/EmptyState.vue'
+import { askQuestion, listConversations, getConversation, streamAnswer } from '../api/chat'
+import { renderMarkdown } from '../utils/md'
+import { relativeTime } from '../utils/time'
+
+const conversations = ref([])
+const activeId = ref(null)
+const messages = ref([])
+const input = ref('')
+const sending = ref(false)
+const streaming = ref(false)
+const streamText = ref('')
+const streamCitations = ref([])
+const errorMsg = ref('')
+const scrollBody = ref(null)
+const showCite = ref({}) // message_id -> bool 展开引用卡
+
+const suggestions = ['我最近的心情怎么样?', '关于 RAG 我记过什么?', '帮我回顾这周的工作', '我最常焦虑的是什么?']
+
+const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) || null)
+
+async function loadConversations() {
+  try {
+    const { data } = await listConversations()
+    conversations.value = data
+  } catch {
+    /* 后端未就绪时留空 */
+  }
+}
+
+function newConversation() {
+  activeId.value = null
+  messages.value = []
+  streamText.value = ''
+  streamCitations.value = []
+  errorMsg.value = ''
+}
+
+async function openConversation(id) {
+  if (streaming.value) return
+  activeId.value = id
+  errorMsg.value = ''
+  try {
+    const { data } = await getConversation(id)
+    messages.value = data.messages
+    await nextTick()
+    scrollToBottom()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function send(text) {
+  const question = (text ?? input.value).trim()
+  if (!question || sending.value || streaming.value) return
+  input.value = ''
+  sending.value = true
+  errorMsg.value = ''
+  messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null })
+  scrollToBottom()
+  try {
+    const { data } = await askQuestion({ question, conversation_id: activeId.value })
+    activeId.value = data.conversation_id
+    sending.value = false
+    streaming.value = true
+    streamText.value = ''
+    streamCitations.value = []
+    await streamAnswer(data.conversation_id, {
+      onDelta(t) {
+        streamText.value += t
+        scrollToBottom()
+      },
+      onDone(frame) {
+        streamCitations.value = frame.citations || []
+        messages.value.push({
+          id: frame.message_id,
+          role: 'assistant',
+          content: streamText.value,
+          citations: frame.citations || []
+        })
+        streamText.value = ''
+        streaming.value = false
+        loadConversations()
+        scrollToBottom()
+      },
+      onError(detail) {
+        errorMsg.value = detail
+        streaming.value = false
+      }
+    })
+  } catch (e) {
+    sending.value = false
+    streaming.value = false
+    errorMsg.value = e.message
+  }
+}
+
+function scrollToBottom() {
+  nextTick(() => {
+    const el = scrollBody.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+/** 引用角标 → 对应卡片内容 */
+function citeOf(msg, n) {
+  return (msg.citations || [])[n - 1]
+}
+
+function toggleCite(id) {
+  showCite.value[id] = !showCite.value[id]
+}
+
+onMounted(loadConversations)
+</script>
+
 <template>
-  <div>
-    <h1>对话</h1>
+  <div class="chat-layout">
+    <!-- 会话列表 -->
+    <aside class="conv-rail">
+      <button class="new-chat" @click="newConversation">
+        <AppIcon name="chat" :size="15" />
+        新的对话
+      </button>
+      <div class="conv-list">
+        <button
+          v-for="c in conversations"
+          :key="c.id"
+          class="conv-item"
+          :class="{ on: c.id === activeId }"
+          @click="openConversation(c.id)"
+        >
+          <span class="conv-title">{{ c.title || '未命名对话' }}</span>
+          <span class="conv-time mono">{{ relativeTime(c.created_at) }}</span>
+        </button>
+        <p v-if="!conversations.length" class="conv-empty text-faint">还没有对话<br />问一个关于自己的问题吧</p>
+      </div>
+    </aside>
+
+    <!-- 对话主区 -->
+    <section class="chat-main">
+      <div ref="scrollBody" class="chat-scroll">
+        <!-- 空态 -->
+        <div v-if="messages.length === 0 && !streaming" class="chat-hero">
+          <div class="hero-orb"><AppIcon name="chat" :size="26" /></div>
+          <h2 class="font-display">和自己的笔记聊聊天</h2>
+          <p class="hero-sub">回答基于你写下的每一张卡片,并附引用溯源</p>
+          <div class="sug-row">
+            <button v-for="s in suggestions" :key="s" class="sug" @click="send(s)">{{ s }}</button>
+          </div>
+        </div>
+
+        <!-- 消息流 -->
+        <template v-for="m in messages" :key="m.id">
+          <div v-if="m.role === 'user'" class="row user">
+            <div class="bubble-user">{{ m.content }}</div>
+          </div>
+          <div v-else class="row ai">
+            <div class="ai-head"><span class="ai-mark">心</span><span class="ai-name">心知</span></div>
+            <div class="bubble-ai md-body" v-html="renderMarkdown(m.content)"></div>
+            <!-- 引用角标条 -->
+            <div v-if="m.citations && m.citations.length" class="cite-bar">
+              <button class="cite-toggle" @click="toggleCite(m.id)">
+                引用 {{ m.citations.length }} 张卡片
+                <AppIcon name="tag" :size="11" style="margin-left:4px" />
+              </button>
+              <transition name="expand">
+                <div v-if="showCite[m.id]" class="cite-cards">
+                  <div v-for="(c, i) in m.citations" :key="c.card_id" class="cite-card">
+                    <span class="cite-no mono">[{{ i + 1 }}]</span>
+                    <span class="cite-text">{{ c.content.slice(0, 90) }}{{ c.content.length > 90 ? '…' : '' }}</span>
+                  </div>
+                </div>
+              </transition>
+            </div>
+          </div>
+        </template>
+
+        <!-- 流式中的气泡 -->
+        <div v-if="streaming || sending" class="row ai">
+          <div class="ai-head"><span class="ai-mark">心</span><span class="ai-name">心知</span></div>
+          <div class="bubble-ai md-body">
+            <template v-if="streamText">
+              <span v-html="renderMarkdown(streamText)"></span><span class="stream-caret"></span>
+            </template>
+            <span v-else class="thinking"><i></i><i></i><i></i></span>
+          </div>
+        </div>
+
+        <p v-if="errorMsg" class="stream-error">⚠ {{ errorMsg }}</p>
+      </div>
+
+      <!-- 输入区 -->
+      <footer class="chat-input-wrap">
+        <div class="chat-input">
+          <textarea
+            v-model="input"
+            rows="1"
+            placeholder="问问你的笔记… (Enter 发送,Shift+Enter 换行)"
+            @keydown.enter.exact.prevent="send()"
+            @input="(e) => {
+              e.target.style.height = 'auto'
+              e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'
+            }"
+          ></textarea>
+          <button class="send" :disabled="!input.trim() || sending || streaming" @click="send()">
+            <AppIcon name="send" :size="16" />
+          </button>
+        </div>
+        <p class="chat-disclaimer text-faint">回答由本地模型生成,基于卡片检索,可能不完整</p>
+      </footer>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.chat-layout {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* —— 会话栏 —— */
+.conv-rail {
+  width: 224px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg-sunken);
+  padding: 18px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.new-chat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 9px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--dur-fast);
+}
+
+.new-chat:hover {
+  background: var(--primary);
+  color: var(--primary-ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.conv-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.conv-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+
+.conv-item:hover {
+  background: var(--bg-hover);
+}
+
+.conv-item.on {
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-sm);
+}
+
+.conv-title {
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.conv-item.on .conv-title {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.conv-time {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.conv-empty {
+  font-size: 12.5px;
+  text-align: center;
+  padding: 24px 8px;
+  line-height: 2;
+}
+
+/* —— 主区 —— */
+.chat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-base);
+}
+
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 30px 34px 20px;
+  scroll-behavior: smooth;
+}
+
+/* 空态 */
+.chat-hero {
+  max-width: 520px;
+  margin: 9vh auto 0;
+  text-align: center;
+}
+
+.hero-orb {
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  margin: 0 auto 18px;
+  border-radius: 22px;
+  color: var(--primary);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-md);
+  animation: float 5s ease-in-out infinite;
+}
+
+.chat-hero h2 {
+  font-size: 23px;
+  letter-spacing: 0.1em;
+  color: var(--ink);
+}
+
+.hero-sub {
+  margin-top: 8px;
+  font-size: 13.5px;
+  color: var(--ink-3);
+}
+
+.sug-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.sug {
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--ink-2);
+  font-family: var(--font-body);
+  font-size: 13px;
+  padding: 7px 14px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all var(--dur-fast);
+}
+
+.sug:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+/* 消息行 */
+.row {
+  margin-bottom: 22px;
+  display: flex;
+  flex-direction: column;
+}
+
+.row.user {
+  align-items: flex-end;
+}
+
+.bubble-user {
+  max-width: 78%;
+  background: var(--primary);
+  color: var(--primary-ink);
+  font-size: 14.5px;
+  line-height: 1.75;
+  padding: 11px 16px;
+  border-radius: 18px 18px 4px 18px;
+  box-shadow: var(--shadow-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.ai-mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ai-name {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  letter-spacing: 0.1em;
+}
+
+.bubble-ai {
+  max-width: 92%;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: 4px 16px 16px 16px;
+  padding: 14px 18px;
+  font-size: 14.5px;
+  line-height: 1.85;
+  box-shadow: var(--shadow-sm);
+  word-break: break-word;
+}
+
+/* 思考中的墨点 */
+.thinking {
+  display: inline-flex;
+  gap: 5px;
+  padding: 4px 0;
+}
+
+.thinking i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  animation: ink-b 1s ease-in-out infinite;
+}
+
+.thinking i:nth-child(2) { animation-delay: 0.15s; }
+.thinking i:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes ink-b {
+  0%, 100% { transform: translateY(0); opacity: 0.4; }
+  50% { transform: translateY(-5px); opacity: 1; }
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+/* 引用条 */
+.cite-bar {
+  margin-top: 8px;
+}
+
+.cite-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  background: var(--bg-sunken);
+  color: var(--ink-2);
+  font-family: var(--font-body);
+  font-size: 12px;
+  padding: 3px 12px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all var(--dur-fast);
+}
+
+.cite-toggle:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.cite-cards {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cite-card {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  background: var(--bg-sunken);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.65;
+}
+
+.cite-no {
+  color: var(--primary);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.expand-enter-active {
+  transition: all var(--dur-mid) var(--ease-out);
+}
+
+.expand-enter-from {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+/* 错误 */
+.stream-error {
+  text-align: center;
+  font-size: 13px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-radius: var(--radius-md);
+  padding: 9px;
+  margin: 10px 0;
+}
+
+/* 输入区 */
+.chat-input-wrap {
+  padding: 12px 34px 16px;
+  background: linear-gradient(to top, var(--bg-base) 70%, transparent);
+}
+
+.chat-input {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  padding: 10px 10px 10px 16px;
+  box-shadow: var(--shadow-md);
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+
+.chat-input:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px var(--primary-soft), var(--shadow-md);
+}
+
+.chat-input textarea {
+  flex: 1;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: var(--ink);
+  max-height: 140px;
+}
+
+.chat-input textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 12px;
+  background: var(--primary);
+  color: var(--primary-ink);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all var(--dur-fast);
+}
+
+.send:hover {
+  background: var(--primary-hover);
+  transform: translateY(-1px);
+}
+
+.send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.chat-disclaimer {
+  text-align: center;
+  font-size: 11px;
+  margin-top: 8px;
+  letter-spacing: 0.05em;
+}
+</style>
+
+<style>
+/* Markdown 气泡全局样式(非 scoped,v-html 内容) */
+.md-body .md-p {
+  margin: 0 0 8px;
+}
+
+.md-body .md-p:last-child {
+  margin-bottom: 0;
+}
+
+.md-body .md-h {
+  font-family: var(--font-display);
+  font-weight: 700;
+  margin: 10px 0 6px;
+  font-size: 15px;
+}
+
+.md-body .md-ul {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.md-body .md-li {
+  margin: 2px 0;
+}
+
+.md-body .md-code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.md-body .md-pre {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 8px 0;
+  line-height: 1.6;
+}
+
+.md-cite {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: super;
+  line-height: 1;
+  cursor: default;
+}
+</style>

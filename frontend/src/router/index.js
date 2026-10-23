@@ -1,17 +1,18 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import RecordView from '../views/RecordView.vue'
-import TimelineView from '../views/TimelineView.vue'
-import SearchView from '../views/SearchView.vue'
-import ChatView from '../views/ChatView.vue'
 
 const routes = [
-  { path: '/', name: 'record', component: RecordView },
-  { path: '/timeline', name: 'timeline', component: TimelineView },
-  { path: '/search', name: 'search', component: SearchView },
-  { path: '/chat', name: 'chat', component: ChatView }
+  { path: '/', name: 'today', component: () => import('../views/TodayView.vue') },
+  { path: '/timeline', name: 'timeline', component: () => import('../views/TimelineView.vue') },
+  { path: '/search', name: 'search', component: () => import('../views/SearchView.vue') },
+  { path: '/chat', name: 'chat', component: () => import('../views/ChatView.vue') },
+  { path: '/stroll', name: 'stroll', component: () => import('../views/StrollView.vue') },
+  { path: '/insights', name: 'insights', component: () => import('../views/InsightsView.vue') }
 ]
 
 export default createRouter({
   history: createWebHistory(),
-  routes
+  routes,
+  scrollBehavior(to, from, saved) {
+    return saved || { top: 0 }
+  }
 })

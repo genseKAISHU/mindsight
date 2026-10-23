@@ -19,9 +19,11 @@ def create_card(payload: CardCreate, db: Session = Depends(get_db)):
 def list_cards(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    type: str | None = Query(default=None, description="note / mood 类型过滤"),
+    tag: str | None = Query(default=None, description="标签名精确过滤"),
     db: Session = Depends(get_db),
 ):
-    items, total = card_service.list_cards(db, page, page_size)
+    items, total = card_service.list_cards(db, page, page_size, type=type, tag=tag)
     return {"items": items, "total": total}
 
 

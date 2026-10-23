@@ -1,0 +1,143 @@
+/* ============================================================
+   MindSight「心知」设计 tokens —— 双主题
+   浅色「纸墨·晨间手帐」: 暖纸底、黛蓝主色、朱砂点缀、衬线标题
+   深色「暗夜·星图」: 石墨底、星紫主色、玻璃卡片、发光情绪
+   所有组件只允许引用这里的变量,禁止硬编码颜色。
+   ============================================================ */
+
+:root {
+  /* —— 字体 —— */
+  --font-display: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STZhongsong', 'SimSun', Georgia, serif;
+  --font-body: 'PingFang SC', 'MiSans', 'HarmonyOS Sans SC', 'Microsoft YaHei', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, 'Courier New', monospace;
+
+  /* —— 尺寸与圆角 —— */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-card: 12px;
+
+  /* —— 布局 —— */
+  --sidebar-w: 232px;
+  --content-w: 720px;
+  --content-w-wide: 960px;
+
+  /* —— 动效 —— */
+  --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 140ms;
+  --dur-mid: 260ms;
+  --dur-slow: 480ms;
+}
+
+/* ================= 浅色 · 纸墨 ================= */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* 背景层次: 桌面纸 / 卡片纸 / 凹陷区 / 侧栏 */
+  --bg-base: #f6f1e8;        /* 暖纸桌面 */
+  --bg-raised: #fffdf8;      /* 卡片纸 */
+  --bg-sunken: #efe8db;      /* 侧栏、输入底 */
+  --bg-hover: #f2ecdf;
+  --bg-active: #eae2d2;
+
+  /* 墨色文字 */
+  --ink: #2c2925;
+  --ink-2: #6d6659;          /* 次要 */
+  --ink-3: #a29a89;          /* 辅助/占位 */
+  --ink-inverse: #f9f5ec;
+
+  /* 线条 */
+  --line: #e5ddcc;
+  --line-strong: #d5cab2;
+
+  /* 主色: 黛蓝(墨水) */
+  --primary: #33547a;
+  --primary-soft: rgba(51, 84, 122, 0.1);
+  --primary-ink: #fffdf8;
+  --primary-hover: #274362;
+
+  /* 语义色 */
+  --danger: #b04a3f;         /* 朱砂 */
+  --danger-soft: rgba(176, 74, 63, 0.1);
+  --gold: #a07414;           /* 洒金: 知识卡 */
+  --gold-soft: rgba(160, 116, 20, 0.12);
+  --success: #5c8a72;        /* 苔绿 */
+
+  /* 阴影: 纸片的轻浮起 */
+  --shadow-sm: 0 1px 2px rgba(60, 50, 30, 0.06), 0 1px 6px rgba(60, 50, 30, 0.05);
+  --shadow-md: 0 2px 6px rgba(60, 50, 30, 0.08), 0 6px 18px rgba(60, 50, 30, 0.07);
+  --shadow-lg: 0 4px 12px rgba(60, 50, 30, 0.1), 0 14px 40px rgba(60, 50, 30, 0.12);
+
+  /* 心情色板(浅色: 沉稳矿物色) */
+  --mood-kaixin: #c98a2e;    /* 开心 · 蜜蜡 */
+  --mood-gandong: #bc5f78;   /* 感动 · 胭脂 */
+  --mood-pingjing: #5f8f76;  /* 平静 · 苔绿 */
+  --mood-pingdan: #948b7a;   /* 平淡 · 岩灰 */
+  --mood-pibei: #7b6fa3;     /* 疲惫 · 藕紫 */
+  --mood-jiaolv: #c06a45;    /* 焦虑 · 陶土 */
+  --mood-diluo: #5b7ba0;     /* 低落 · 雾蓝 */
+  --mood-fennu: #a8453c;     /* 愤怒 · 砖红 */
+
+  /* 玻璃与遮罩 */
+  --overlay: rgba(44, 41, 37, 0.36);
+  --glass-bg: rgba(255, 253, 248, 0.86);
+  --glass-blur: 10px;
+
+  /* 代码块 */
+  --code-bg: #efe9dc;
+  --code-ink: #4a4436;
+}
+
+/* ================= 深色 · 暗夜星图 ================= */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-base: #12141a;        /* 石墨夜空 */
+  --bg-raised: #1a1e27;      /* 观测面板 */
+  --bg-sunken: #0d0f14;      /* 侧栏、凹陷 */
+  --bg-hover: #212733;
+  --bg-active: #282f3d;
+
+  --ink: #e8e6e0;
+  --ink-2: #a9a598;
+  --ink-3: #6e6b62;
+  --ink-inverse: #1a1e27;
+
+  --line: #272d3a;
+  --line-strong: #343c4d;
+
+  /* 主色: 星芒紫 */
+  --primary: #9688f5;
+  --primary-soft: rgba(150, 136, 245, 0.14);
+  --primary-ink: #14121f;
+  --primary-hover: #b0a5ff;
+
+  --danger: #e0796d;
+  --danger-soft: rgba(224, 121, 109, 0.14);
+  --gold: #d4ab5f;
+  --gold-soft: rgba(212, 171, 95, 0.13);
+  --success: #7cbfa1;
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.45), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.5), 0 16px 48px rgba(0, 0, 0, 0.45);
+
+  /* 心情色板(深色: 星光更亮的同族色) */
+  --mood-kaixin: #e8b45c;
+  --mood-gandong: #e083a1;
+  --mood-pingjing: #79c2a0;
+  --mood-pingdan: #8f8a7c;
+  --mood-pibei: #a394d4;
+  --mood-jiaolv: #e28c62;
+  --mood-diluo: #7a9cc9;
+  --mood-fennu: #e06b5f;
+
+  --overlay: rgba(4, 6, 12, 0.6);
+  --glass-bg: rgba(26, 30, 39, 0.82);
+  --glass-blur: 12px;
+
+  --code-bg: #232936;
+  --code-ink: #c9c4b4;
+}

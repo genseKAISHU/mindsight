@@ -22,3 +22,24 @@ DB_URL = os.getenv(
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "my-qwen-test")
+# 向量化用独立模型：生成模型(qwen35 架构)不支持 embedding,默认用 bge-m3
+OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "bge-m3")
+
+
+# ---------- M3 RAG 追加配置（全部动态读 env，便于测试覆盖） ----------
+
+def get_llm_provider() -> str:
+    """当前 LLM provider 名称（每次实时读 env，测试可用环境变量切换）。"""
+    return os.getenv("LLM_PROVIDER", LLM_PROVIDER)
+
+
+# Chroma 持久化目录（默认 backend/chroma_data/）
+CHROMA_DIR = os.getenv("CHROMA_DIR", str(BASE_DIR / "chroma_data"))
+
+# OpenAI 兼容 provider 配置（.env 键：OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL）
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "")
+
+# RAG 向量检索 Top-K
+RAG_TOP_K = int(os.getenv("RAG_TOP_K", "5"))

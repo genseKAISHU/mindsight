@@ -1,22 +1,22 @@
 # MindSight「心知」
 
-本地优先的个人心情记录与知识管理一体化笔记系统：卡片式速记（心情卡/知识卡）、时间流、全文搜索、基于个人笔记的 RAG 问答（引用溯源、流式输出）。
+本地优先的个人心情记录与知识管理一体化笔记系统:卡片式速记(心情卡/知识卡)、时间流、全文搜索、基于个人笔记的 RAG 问答(引用溯源、流式输出)、热力图与情绪曲线、每日回顾与随机漫步。
 
-技术栈：FastAPI + SQLAlchemy 2.0 + MySQL 8（FULLTEXT ngram）+ Chroma；Vue3 + Vite + Element Plus；LLM 走统一抽象层（默认 Ollama 本地模型，无 Ollama 时 MOCK 兜底）。
+技术栈:FastAPI + SQLAlchemy 2.0 + MySQL 8(FULLTEXT ngram)+ Chroma;Vue3 + Vite + Element Plus + ECharts;LLM 走统一抽象层(默认 Ollama 本地模型,无 Ollama 时 MOCK 兜底)。
 
 ## 目录结构
 
 ```
-backend/     # FastAPI 应用（app/models、routers、services、llm、tests）
-frontend/    # Vue3 + Vite
-docs/        # 所有规范与 spec（唯一事实来源）
+backend/     # FastAPI 应用(app/models、routers、services、llm、constants、tests)
+frontend/    # Vue3 + Vite(六页:今日/时间流/搜索/对话/漫步/洞察)
+docs/        # 所有规范与 spec(唯一事实来源)
 ```
 
 ## 启动步骤
 
-### 1. 数据库（小皮面板 MySQL 8）
+### 1. 数据库(小皮面板 MySQL 8)
 
-启动小皮面板里的 MySQL 8.0，并建库：
+启动小皮面板里的 MySQL 8.0,并建库:
 
 ```sql
 CREATE DATABASE mindsight DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
@@ -28,11 +28,12 @@ CREATE DATABASE mindsight DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_
 conda activate bishe
 cd backend
 pip install -r requirements.txt
-# 复制 .env.example 为 .env 并填写 DB_URL（真实密钥不入库）
+# 复制 .env.example 为 .env 并填写 DB_URL(真实密钥不入库)
 uvicorn app.main:app --reload
 ```
 
-访问 http://127.0.0.1:8000/docs 查看 API 文档，`GET /api/health` 返回 `{"status":"ok"}`。
+访问 http://127.0.0.1:8000/docs 查看 API 文档,`GET /api/health` 返回 `{"status":"ok"}`。
+启动时会自动建表并给 `card.content` 补 ngram 全文索引(幂等)。
 
 ### 3. 前端
 
@@ -42,17 +43,37 @@ npm install
 npm run dev
 ```
 
-访问 http://127.0.0.1:5173，Vite 已代理 `/api` → `127.0.0.1:8000`。
+访问 http://127.0.0.1:5173,Vite 已代理 `/api` → `127.0.0.1:8000`。
 
-### 4. 测试
+### 4. 演示数据(可选)
+
+```powershell
+cd backend
+python scripts/seed_demo.py --wipe   # 生成约两个月、200± 张真实感卡片并重建向量索引
+```
+
+### 5. 测试
 
 ```powershell
 cd backend
 pytest
 ```
 
+## 页面一览
+
+| 路由 | 页面 | 亮点 |
+|---|---|---|
+| / | 今日 | 时段问候、快速录入(八色情绪色板 + AI 自动标注)、时间浪旧卡回顾 |
+| /timeline | 时间流 | 按日分组、类型/标签过滤、无限滚动、行内编辑(玻璃模态) |
+| /search | 搜索 | MySQL ngram 全文检索、关键词高亮、热门标签 |
+| /chat | 对话 | RAG 流式回答、引用角标溯源、会话列表 |
+| /stroll | 漫步 | MMR 多样化线索流,虚线主脊左右交错 |
+| /insights | 洞察 | 日历热力图、14/30/90 天情绪曲线、连续记录天数 |
+
+双主题:左下角 ☀ / ◐ / ☾ 一键切换「纸墨·晨间手帐」浅色与「暗夜·星图」深色,支持跟随系统并记忆偏好。
+
 ## 约定
 
-- 代码注释 / docstring / 文档用中文，标识符用英文小写下划线。
+- 代码注释 / docstring / 文档用中文,标识符用英文小写下划线。
 - 一次只做 `docs/TASKS.md` 中状态为 doing 的任务。
-- 数据模型与 API 契约以 `docs/ARCHITECTURE.md` 为准，偏离需人类确认。
+- 数据模型与 API 契约以 `docs/ARCHITECTURE.md` 为准,偏离需人类确认。

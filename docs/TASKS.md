@@ -5,7 +5,15 @@
 
 | 状态 | 任务 | Spec | 依赖 | 开始 | 验收 |
 |---|---|---|---|---|---|
-| todo | M2 全文搜索 | MODULES/M2-timeline-search.md | M1 | | |
-| todo | M3 RAG 问答 | MODULES/M3-rag-qa.md | M1、M2 | | |
+| todo | M6 Agent 工具调用 + 记忆 | 待写 spec | M3 | | |
+| todo | M7 AI 洞察引擎(六视角) | 待写 spec | M3 | | |
+| todo | M8 设置页 + 模型切换面板 | 待写 spec | M3 | | |
+| todo | M9 检索升级 + 测试补强 | 待写 spec | M2、M3 | | |
+| todo | M10 桌面化 + 部署 + 演示视频 | 待写 spec | 全部 | | |
 | done | M0 脚手架 | MODULES/M0-scaffold.md | — | 8/17 | 8/18 |
 | done | M1 卡片与时间流 | MODULES/M1-cards.md | M0 | 8/19 | 9/6 |
+| done | M2 全文搜索(ngram) | MODULES/M2-timeline-search.md | M1 | 10/24 | 待人工验收 |
+| done | M3 RAG 问答(SSE+引用) | MODULES/M3-rag-qa.md | M1、M2 | 10/24 | 待人工验收 |
+| done | M4 热力图+情绪标注+曲线 | MODULES/M4-stats-mood.md | M1 | 10/24 | 待人工验收 |
+| done | M5 每日回顾+随机漫步 | MODULES/M5-review-stroll.md | M3 | 10/24 | 待人工验收 |
+| done | 前端整体重设计(双主题) | 无独立 spec,设计 tokens 见 frontend/src/styles/ | M1 | 10/24 | 待人工验收 |

@@ -1,11 +1,17 @@
-"""卡片业务逻辑：CRUD + 标签多对多绑定。"""
+"""卡片业务逻辑：CRUD + 标签多对多绑定 + RAG 索引同步 + 情绪自动标注。"""
+
+import logging
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Card, Tag
+from app.models.associations import card_tag
 from app.schemas.card import CardCreate, CardUpdate
+from app.services.mood_service import auto_tag_mood, normalize_mood
+
+logger = logging.getLogger(__name__)
 
 
 def _get_or_create_tags(db: Session, tag_names: list[str]) -> list[Tag]:
@@ -25,12 +31,36 @@ def _get_or_create_tags(db: Session, tag_names: list[str]) -> list[Tag]:
     return tags
 
 
+def _sync_vector_upsert(card: Card) -> None:
+    """把卡片写进向量索引; 索引服务缺席时静默跳过。"""
+    try:
+        from app.services import rag_service
+
+        rag_service.index_card(card)
+    except Exception as e:  # noqa: BLE001 向量化失败不影响主流程
+        logger.debug("向量索引同步跳过: %s", e)
+
+
+def _sync_vector_remove(card_id: int) -> None:
+    try:
+        from app.services import rag_service
+
+        rag_service.remove_card(card_id)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("向量索引删除跳过: %s", e)
+
+
 def create_card(db: Session, data: CardCreate) -> Card:
-    card = Card(type=data.type, content=data.content, mood=data.mood)
+    mood = normalize_mood(data.mood)
+    # 心情卡未手选情绪 → LLM 自动标注(失败则留空,可手工补)
+    if data.type == "mood" and not mood:
+        mood = auto_tag_mood(data.content)
+    card = Card(type=data.type, content=data.content, mood=mood)
     card.tags = _get_or_create_tags(db, data.tag_names)
     db.add(card)
     db.commit()
     db.refresh(card)
+    _sync_vector_upsert(card)
     return card
 
 
@@ -41,11 +71,22 @@ def get_card(db: Session, card_id: int) -> Card:
     return card
 
 
-def list_cards(db: Session, page: int, page_size: int) -> tuple[list[Card], int]:
-    total = db.scalar(select(func.count(Card.id))) or 0
+def list_cards(
+    db: Session,
+    page: int,
+    page_size: int,
+    type: str | None = None,
+    tag: str | None = None,
+) -> tuple[list[Card], int]:
+    """时间流分页; 可选按类型/标签过滤(标签精确名匹配)。"""
+    base = select(Card)
+    if type in ("note", "mood"):
+        base = base.where(Card.type == type)
+    if tag:
+        base = base.where(Card.tags.any(Tag.name == tag))
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     cards = db.scalars(
-        select(Card)
-        .order_by(Card.created_at.desc(), Card.id.desc())
+        base.order_by(Card.created_at.desc(), Card.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
@@ -60,10 +101,13 @@ def update_card(db: Session, card_id: int, data: CardUpdate) -> Card:
         card.tags = _get_or_create_tags(db, payload.pop("tag_names"))
 
     for field, value in payload.items():
+        if field == "mood":
+            value = normalize_mood(value)
         setattr(card, field, value)
 
     db.commit()
     db.refresh(card)
+    _sync_vector_upsert(card)
     return card
 
 
@@ -71,7 +115,15 @@ def delete_card(db: Session, card_id: int) -> None:
     card = get_card(db, card_id)
     db.delete(card)
     db.commit()
+    _sync_vector_remove(card_id)
 
 
-def list_tags(db: Session) -> list[Tag]:
-    return list(db.scalars(select(Tag).order_by(Tag.name)).all())
+def list_tags(db: Session) -> list[dict]:
+    """全部标签 + 各自的卡片计数。"""
+    rows = db.execute(
+        select(Tag.id, Tag.name, func.count(card_tag.c.card_id).label("cnt"))
+        .outerjoin(card_tag, card_tag.c.tag_id == Tag.id)
+        .group_by(Tag.id, Tag.name)
+        .order_by(Tag.name)
+    ).all()
+    return [{"id": r[0], "name": r[1], "count": r[2]} for r in rows]

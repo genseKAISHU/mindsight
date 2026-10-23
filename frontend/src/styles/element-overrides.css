@@ -1,0 +1,85 @@
+/* ============================================================
+   Element Plus 变量覆写: 让 EP 组件融入双主题
+   (dark css-vars.css 已在 main.js 引入, html.dark 生效)
+   ============================================================ */
+
+:root,
+:root[data-theme='light'] {
+  --el-color-primary: var(--primary);
+  --el-color-primary-light-3: #5c7796;
+  --el-color-primary-light-5: #8ba0b7;
+  --el-color-primary-light-7: #bcc8d6;
+  --el-color-primary-light-8: #d8dfe8;
+  --el-color-primary-light-9: #ebeff4;
+  --el-color-primary-dark-2: #274362;
+  --el-color-danger: var(--danger);
+  --el-color-error: var(--danger);
+  --el-color-success: var(--success);
+  --el-border-radius-base: var(--radius-sm);
+  --el-border-color: var(--line);
+  --el-border-color-light: var(--line);
+  --el-border-color-lighter: var(--line);
+  --el-fill-color-light: var(--bg-hover);
+  --el-fill-color-lighter: var(--bg-sunken);
+  --el-bg-color: var(--bg-raised);
+  --el-bg-color-overlay: var(--bg-raised);
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-2);
+  --el-text-color-secondary: var(--ink-3);
+  --el-font-family: var(--font-body);
+}
+
+:root[data-theme='dark'] {
+  --el-color-primary: var(--primary);
+  --el-color-primary-light-3: #ab9ff8;
+  --el-color-primary-light-5: #6a5ed4;
+  --el-color-primary-light-7: #3b3560;
+  --el-color-primary-light-8: #2b2747;
+  --el-color-primary-light-9: #201d36;
+  --el-color-primary-dark-2: #b0a5ff;
+  --el-color-danger: var(--danger);
+  --el-color-error: var(--danger);
+  --el-color-success: var(--success);
+  --el-border-color: var(--line);
+  --el-border-color-light: var(--line);
+  --el-border-color-lighter: var(--line);
+  --el-fill-color-light: var(--bg-hover);
+  --el-fill-color-lighter: var(--bg-sunken);
+  --el-bg-color: var(--bg-raised);
+  --el-bg-color-overlay: var(--bg-raised);
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-2);
+  --el-text-color-secondary: var(--ink-3);
+}
+
+/* 消息与确认框贴合纸感 */
+.el-message {
+  border-radius: var(--radius-md) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: var(--shadow-md) !important;
+  backdrop-filter: blur(var(--glass-blur));
+  background: var(--glass-bg) !important;
+}
+
+.el-message-box {
+  border-radius: var(--radius-lg) !important;
+  border: 1px solid var(--line) !important;
+  background: var(--bg-raised) !important;
+  box-shadow: var(--shadow-lg) !important;
+  font-family: var(--font-body);
+}
+
+.el-message-box__title {
+  font-family: var(--font-display);
+  letter-spacing: 0.02em;
+}
+
+/* 下拉/弹层 */
+.el-popper.is-light {
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+}
+
+.el-button {
+  --el-button-font-family: var(--font-body);
+}
