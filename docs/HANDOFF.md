@@ -74,6 +74,12 @@ M2-M7 全部完成(**49 个 pytest 全绿**);用户首轮验收提出的 5 个�
 
 **M6 Agent**(spec 见 `docs/MODULES/M6-agent.md`):对话内可执行工具(create_card/search_cards/get_stats),SSE `tool` 帧实时播报,`conversation.summary` 滚动摘要记忆(≥6 条消息后台 LLM 压缩);provider 无工具能力时自动降级 M3 纯流式。真机验证:对话让 AI 写卡→卡片 #272 真实入库+情绪后台标注;统计问答正确(118 张/连续 13 天)。坑:新版 Ollama 的 tool_calls `arguments` 直接是 dict 不是 JSON 字符串,`_parse_tool_args` 已兼容。
 
+## 3.6 第三轮修复:首页全屏雾化(根因已查明)
+
+用户二轮验收:一进首页就"模糊"。根因:App.vue 里 `:global(:root[data-theme='light']) body::after` 这条 scoped CSS 在编译时把 `body::after` 段丢弃,整条规则(fixed 全屏 + opacity 0.5 + SVG 噪声背景)直接命中 `<html>` 元素——**整页被强制半透明**,任何页面都会雾化。修复(commit 5731cf6):删除该规则,纸纹以 3.5% 透明度烘进 `.app-main` 自己的 background-image 栈,不再存在任何独立全屏覆盖层。复检:html opacity=1、覆盖层清零、视觉评审 9/10"清晰锐利"。
+
+**教训(写进规范)**:scoped CSS 里 `:global()` 只包住选择器前半段时,后半段(伪元素)可能被静默丢弃导致规则错位命中祖先元素——**全局伪元素样式一律放非 scoped 的 `<style>` 块或独立 css 文件**。
+
 ## 4. 未完成 / 待办(按优先级)
 
 1. **【用户验收第二轮】**:五个 bug 修复 + 星网/纸纹 + 拖拽打标签 + 文学化数据 + M6 Agent 都待用户过目;建议体验路径:首页提交一张心情卡(等 1 分钟看情绪自动回填)→ 侧栏拖「#毕设」到任意卡片 → 对话页让 AI"帮我记一条…" → 漫步/洞察 → 切主题看星网与纸纹
