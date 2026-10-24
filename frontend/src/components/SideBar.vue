@@ -16,7 +16,8 @@ const navItems = [
   { path: '/search', name: 'search', label: '搜索', icon: 'search' },
   { path: '/chat', name: 'chat', label: '对话', icon: 'chat' },
   { path: '/stroll', name: 'stroll', label: '漫步', icon: 'stroll' },
-  { path: '/insights', name: 'insights', label: '洞察', icon: 'insights' }
+  { path: '/insights', name: 'insights', label: '洞察', icon: 'insights' },
+  { path: '/settings', name: 'settings', label: '设置', icon: 'gear' }
 ]
 
 const tagFilter = ref('')

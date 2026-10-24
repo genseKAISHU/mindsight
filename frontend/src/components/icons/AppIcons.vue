@@ -109,6 +109,26 @@ defineProps({
       <path d="M4 20l1-4L16 5a2 2 0 0 1 3 3L8 19z" />
     </template>
 
+    <!-- 设置齿轮 -->
+    <template v-else-if="name === 'gear'">
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 2.8l1 2.6 2.7-.8 1.5 2.4-2 1.9 2 1.9-1.5 2.4-2.7-.8-1 2.6h-.1l-1-2.6-2.7.8-1.5-2.4 2-1.9-2-1.9 1.5-2.4 2.7.8 1-2.6z" stroke-width="1.2" />
+    </template>
+
+    <!-- 下载 -->
+    <template v-else-if="name === 'download'">
+      <path d="M12 4v10" />
+      <path d="M8 11l4 4 4-4" />
+      <path d="M5 19h14" />
+    </template>
+
+    <!-- 上传 -->
+    <template v-else-if="name === 'upload'">
+      <path d="M12 15V5" />
+      <path d="M8 8l4-4 4 4" />
+      <path d="M5 19h14" />
+    </template>
+
     <!-- 删除 -->
     <template v-else-if="name === 'trash'">
       <path d="M5 7h14" />

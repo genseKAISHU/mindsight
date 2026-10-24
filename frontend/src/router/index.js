@@ -6,7 +6,8 @@ const routes = [
   { path: '/search', name: 'search', component: () => import('../views/SearchView.vue') },
   { path: '/chat', name: 'chat', component: () => import('../views/ChatView.vue') },
   { path: '/stroll', name: 'stroll', component: () => import('../views/StrollView.vue') },
-  { path: '/insights', name: 'insights', component: () => import('../views/InsightsView.vue') }
+  { path: '/insights', name: 'insights', component: () => import('../views/InsightsView.vue') },
+  { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') }
 ]
 
 export default createRouter({

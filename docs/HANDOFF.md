@@ -5,7 +5,7 @@
 
 ## 0. 一句话现状
 
-M2-M7 全部完成(**49 个 pytest 全绿**);用户首轮验收提出的 5 个体验问题全部修复;设计升维(星网画布/纸纹/拖拽打标签/路由过场/微交互)已上线;种子数据已文学化重写(116 张散文抒情风);M6 Agent(对话写卡/查卡/统计 + 会话摘要记忆)真机验证通过。剩余 M8/M9/M10 见 §4。
+**M2-M8 全部完成(55 个 pytest 全绿)**。M8 设置页已交付:Provider 三卡面板(先测后存、写 .env、进程内热生效)、连通性三步探测(真机全绿)、Markdown 导入导出(往返测试通过)。此前面五问题修复、星网/纸纹、文学化数据、M6 Agent、M7 六视角均已验证。剩余 M9/M10。
 
 ## 1. 环境事实(agent 必读,都是踩过的坑)
 
@@ -80,13 +80,17 @@ M2-M7 全部完成(**49 个 pytest 全绿**);用户首轮验收提出的 5 个�
 
 **教训(写进规范)**:scoped CSS 里 `:global()` 只包住选择器前半段时,后半段(伪元素)可能被静默丢弃导致规则错位命中祖先元素——**全局伪元素样式一律放非 scoped 的 `<style>` 块或独立 css 文件**。
 
+## 3.7 第四轮交付: M8 设置页 + 模型切换面板
+
+spec 见 `docs/MODULES/M8-settings.md`。要点:白名单键写 .env(其他行原样)+ `_live_apply` 热生效(os.environ + config setattr + 清 `_instances`);测试连通性"先临时应用再还原";Markdown 导入导出往返验证。真机三步探测:服务可达(3 模型)/向量化(1024 维)/生成 ✓。**测试坑**:update 用例的 `_live_apply` 会污染进程 provider 状态,fixture teardown 必须强制还原 mock。**环境补充**:MySQL 实际在 `D:\tool\develop\phpstudy_pro\Extensions\MySQL8.0.12\`,可直接 `mysqld --defaults-file=...\my.ini --console` 拉起(phpStudySrv 服务需管理员权限);Ollama 用 `ollama serve` 后台拉起。机器休眠会带走全部服务,重启顺序:mysqld → ollama serve → uvicorn → vite。
+
 ## 4. 未完成 / 待办(按优先级)
 
-1. **【用户验收第二轮】**:五个 bug 修复 + 星网/纸纹 + 拖拽打标签 + 文学化数据 + M6 Agent 都待用户过目;建议体验路径:首页提交一张心情卡(等 1 分钟看情绪自动回填)→ 侧栏拖「#毕设」到任意卡片 → 对话页让 AI"帮我记一条…" → 漫步/洞察 → 切主题看星网与纸纹
-2. **【下一阶段】M8 设置页 + 模型切换面板**(TASKS.md todo):读/写 .env 的 Provider 面板 + 连通性测试 + Markdown 导入导出
-3. M9 检索升级(ngram 调优/Rerank/Milvus Lite 对比/覆盖率)、M10 桌面化(Tauri/Docker/演示视频):按用户节奏
-4. M7 其余四视角(values/inverse/second_order/mirror)未逐一真机跑,与已验证的 cbt/friend 同构
-5. 收尾清理(可选):删 `E:\another_one\.models\Modelfile.bge`;seed 个别情绪文案仍会重复出现两次(池子抽样所致,在意可去重)
+1. **【用户验收】**:M8 设置页(切 Provider → 测试 → 保存;导出/导入 Markdown)
+2. **M9 检索升级**(ngram 调优/Rerank/MMR 调参对比实验/Milvus Lite 对比/pytest 覆盖率)——论文第五章对比实验的素材来源
+3. **M10 桌面化 + 部署 + 演示视频**(Tauri,卡壳退 Electron;Docker;README 架构图)
+4. M7 其余四视角未逐一真机跑(同构);开题 PPT 已另行交付(见毕设目录)
+5. 收尾清理(可选):删 `E:\another_one\.models\Modelfile.bge`;seed 个别情绪文案重复两次(抽样所致)
 
 ## 5. 未决/待用户确认
 

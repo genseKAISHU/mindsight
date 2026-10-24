@@ -5,7 +5,6 @@
 
 | 状态 | 任务 | Spec | 依赖 | 开始 | 验收 |
 |---|---|---|---|---|---|
-| todo | M8 设置页 + 模型切换面板 | 待写 spec | M3 | | |
 | todo | M9 检索升级 + 测试补强 | 待写 spec | M2、M3 | | |
 | todo | M10 桌面化 + 部署 + 演示视频 | 待写 spec | 全部 | | |
 | done | M0 脚手架 | MODULES/M0-scaffold.md | — | 8/17 | 8/18 |
@@ -16,5 +15,6 @@
 | done | M5 每日回顾+随机漫步 | MODULES/M5-review-stroll.md | M3 | 10/24 | 待人工验收 |
 | done | M6 Agent 工具调用+会话摘要记忆 | MODULES/M6-agent.md | M3 | 10/24 | 待人工验收(真机 create_card/get_stats 已验证) |
 | done | M7 AI 洞察引擎(六视角) | MODULES/M6..M7 见 docs/MODULES/ | M3 | 10/24 | 待人工验收(真机 cbt/friend 已验证) |
+| done | M8 设置页+模型切换面板+导入导出 | MODULES/M8-settings.md | M3 | 10/24 | 待人工验收(真机三步探测全绿,页面评审 9/10) |
 | done | 体验修复与设计升维(星网/纸纹/拖拽打标签) | docs/HANDOFF.md §设计 | — | 10/24 | 待人工验收 |
 | done | 前端整体重设计(双主题) | 无独立 spec,设计 tokens 见 frontend/src/styles/ | M1 | 10/24 | 待人工验收 |
