@@ -4,6 +4,7 @@
  * 左侧会话列表,主区流式气泡 + 引用溯源。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -13,6 +14,9 @@ import { getCard } from '../api/cards'
 import { renderMarkdown } from '../utils/md'
 import { relativeTime } from '../utils/time'
 
+const route = useRoute()
+const archiveId = computed(() => Number(route.query.portfolio) || null)
+const evidence = ref(null)
 const conversations = ref([])
 const activeId = ref(null)
 const messages = ref([])
@@ -84,7 +88,7 @@ async function send(text) {
   messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null })
   scrollToBottom()
   try {
-    const { data } = await askQuestion({ question, conversation_id: activeId.value })
+    const { data } = await askQuestion({ question, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
     const convId = data.conversation_id
     activeId.value = convId
     sending.value = false
@@ -168,11 +172,18 @@ function toggleCite(id) {
   showCite.value[id] = !showCite.value[id]
 }
 
-onMounted(loadConversations)
+onMounted(async () => {
+  await loadConversations()
+  const requested = Number(route.query.conversation)
+  if (conversations.value.some(c => c.id === requested)) await openConversation(requested)
+})
 </script>
 
 <template>
   <div class="chat-layout">
+    <el-dialog :model-value="Boolean(evidence)" :title="evidence?.title" @close="evidence = null">
+      <p style="white-space:pre-wrap">{{ evidence?.content }}</p>
+    </el-dialog>
     <!-- 会话列表 -->
     <aside class="conv-rail">
       <button class="new-chat" @click="newConversation">
@@ -200,10 +211,10 @@ onMounted(loadConversations)
         <!-- 空态 -->
         <div v-if="messages.length === 0 && !streaming" class="chat-hero">
           <div class="hero-orb"><AppIcon name="chat" :size="26" /></div>
-          <h2 class="font-display">和自己的笔记聊聊天</h2>
-          <p class="hero-sub">回答基于你写下的每一张卡片,并附引用溯源</p>
+          <h2 class="font-display">{{ archiveId ? '和这份经历聊聊天' : '和自己的笔记聊聊天' }}</h2>
+          <p class="hero-sub">{{ archiveId ? route.query.title : "根据笔记回答，并附来源" }}</p>
           <div class="sug-row">
-            <button v-for="s in suggestions" :key="s" class="sug" @click="send(s)">{{ s }}</button>
+            <button v-for="s in (archiveId ? ['我在比赛里具体做了什么？', '有哪些可复用的经验？'] : suggestions)" :key="s" class="sug" @click="send(s)">{{ s }}</button>
           </div>
         </div>
 
@@ -223,20 +234,20 @@ onMounted(loadConversations)
             <!-- 引用角标条 -->
             <div v-if="m.citations && m.citations.length" class="cite-bar">
               <button class="cite-toggle" @click="toggleCite(m.id)">
-                引用 {{ m.citations.length }} 张卡片
+                来源 {{ m.citations.length }} 条
                 <AppIcon name="tag" :size="11" style="margin-left:4px" />
               </button>
               <transition name="expand">
                 <div v-if="showCite[m.id]" class="cite-cards">
                   <button
                     v-for="(c, i) in m.citations"
-                    :key="c.card_id"
+                    :key="c.source_id || c.card_id"
                     class="cite-card"
-                    title="点击查看整张卡片"
-                    @click="openCiteCard(c.card_id)"
+                    title="查看来源"
+                    @click="c.source_id ? evidence = c : openCiteCard(c.card_id)"
                   >
                     <span class="cite-no mono">[{{ i + 1 }}]</span>
-                    <span class="cite-text">{{ c.content.slice(0, 90) }}{{ c.content.length > 90 ? '…' : '' }}</span>
+                    <span class="cite-text">{{ c.title || c.content.slice(0, 90) }}{{ c.content.length > 90 ? '…' : '' }}</span>
                   </button>
                 </div>
               </transition>

@@ -266,6 +266,11 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
     question = messages[-1].content
     history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
 
+    if conversation.portfolio_id is not None:
+        from app.services.portfolio_agent import stream_portfolio_answer
+        yield from stream_portfolio_answer(conversation_id, conversation.portfolio_id, history, question)
+        return
+
     # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)
     try:
         hits = rag_service.retrieve(question)

@@ -120,13 +120,19 @@ def build_prompt(
 def ask(db: Session, payload: ChatAskIn) -> tuple[int, int]:
     """落库一条用户提问：会话不存在则建，返回 (conversation_id, message_id)。"""
     if payload.conversation_id is None:
-        conversation = Conversation()
+        from app.models.portfolio import Portfolio
+        if payload.portfolio_id and db.get(Portfolio, payload.portfolio_id) is None:
+            raise HTTPException(404, "经历档案不存在")
+        conversation = Conversation(portfolio_id=payload.portfolio_id)
         db.add(conversation)
         db.flush()  # 先拿到会话 id
     else:
         conversation = db.get(Conversation, payload.conversation_id)
         if conversation is None:
             raise HTTPException(status_code=404, detail="会话不存在")
+
+    if payload.portfolio_id and conversation.portfolio_id != payload.portfolio_id:
+        raise HTTPException(409, "请为另一份档案新建对话")
 
     message = Message(
         conversation_id=conversation.id, role="user", content=payload.question

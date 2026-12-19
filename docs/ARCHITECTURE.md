@@ -92,3 +92,7 @@ FastAPI 后端（routers → services → models）
 GET /api/portfolios 返回目录，POST 创建；GET /api/portfolios/{id} 返回详情，PUT 携带 revision 原子保存，版本冲突返回 409。POST /api/portfolios/{id}/draft 接受 revision、source_id、purpose（review 或 resume），取指定来源正文前 8000 字生成候选表述。返回文本和来源，由用户核实并保存。
 
 M10 在 portfolio 增加可空 JSON 列 candidates。每条候选表述保存可编辑文本、用途、来源条目 UUID、生成时标题、正文快照（最多 8000 字）和档案版本。档案 ID 由所属记录确定。旧客户端未提交 candidates 时保留已有候选。旧 draft 为独立自由文本。档案内查找使用当前已载入条目的标题、内容和位置，无额外 API 请求。
+
+## M11 经历对话
+
+POST /api/chat 可带 portfolio_id 创建档案会话。会话持久保存档案范围，后续追问沿用该范围。原对话继续使用卡片检索与工具。经历对话先列当前档案目录，由模型选取来源，在必要时补查技术材料，再将读取片段交给模型形成回答。SSE tool 帧显示查找轨迹，done 和历史消息的 citations 保留档案、来源 UUID、版本、标题与实际引用片段。档案对话只读。

@@ -128,3 +128,32 @@ def test_summary_injection(client, db):
     got = s.get(Conversation, conv.id)
     s.close()
     assert "秋招" in got.summary
+
+def test_archive_contribution_reads_note_and_material(client, db, monkeypatch):
+    from uuid import uuid4
+    from app.services import portfolio_agent
+
+    class Reader:
+        supports_tools = True
+
+        def chat_raw(self, messages, tools):
+            return {"tool_calls": [{"function": {"name": "read_sources", "arguments": {"numbers": [1]}}}]}
+
+        def chat_complete(self, messages):
+            assert "我与同学共同调试" in messages[-1]["content"]
+            assert "设备端联调记录" in messages[-1]["content"]
+            return "与同学共同调试设备端[1]，工程记录见[2]。具体处理了什么现象？"
+
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: Reader())
+    entries = [dict(id=str(uuid4()), kind=k, title=t, content=t) for k, t in
+               [("note", "我与同学共同调试"), ("material", "设备端联调记录")]]
+    archive = client.post("/api/portfolios", json={"title": "比赛", "entries": entries}).json()
+    conv = client.post("/api/chat", json={"portfolio_id": archive["id"], "question": "我具体做了什么？"}).json()
+    cid = conv["conversation_id"]
+    result = client.get(f"/api/chat/{cid}/stream")
+    assert "find_material" in result.text
+    db.rollback()  # SSE 独立会话提交后，结束测试客户端的旧读事务
+    saved = client.get(f"/api/conversations/{cid}").json()["messages"][-1]
+    assert [c["source_id"] for c in saved["citations"]] == [e["id"] for e in entries]
+    assert client.post("/api/chat", json={"conversation_id": cid, "portfolio_id": archive["id"] + 1,
+                                          "question": "再问一次"}).status_code == 409

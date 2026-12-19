@@ -1,0 +1,85 @@
+"""经历对话：列出当前档案的来源，让模型挑选后再读取并回答。"""
+
+import json
+
+from app.database import SessionLocal
+from app.llm import LLMError, get_llm
+from app.models.portfolio import Portfolio
+from app.services.rag_service import _save_assistant_message, _sse_frame
+
+READ = {"type": "function", "function": {
+    "name": "read_sources", "description": "同时读取能回答问题的来源，个人贡献需兼顾分工笔记与对应技术材料。",
+    "parameters": {"type": "object", "properties": {
+        "numbers": {"type": "array", "items": {"type": "integer"}, "description": "目录编号，最多四个"}
+    }, "required": ["numbers"]}
+}}
+
+
+def choose_sources(llm, catalog, question, history):
+    messages = [{"role": "system", "content": "你是档案检索员。根据问题调用 read_sources，选最相关的来源。优先本人分工与相关技术材料。"},
+                *history[-4:], {"role": "user", "content": json.dumps(catalog, ensure_ascii=False) + "\n" + question}]
+    if getattr(llm, "supports_tools", False):
+        response = llm.chat_raw(messages, tools=[READ])
+        for call in response.get("tool_calls") or []:
+            fn = call.get("function", {})
+            if fn.get("name") != "read_sources":
+                continue
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            nums = args.get("numbers") if isinstance(args, dict) else None
+            if isinstance(nums, list):
+                chosen = list(dict.fromkeys(n for n in nums if type(n) is int and 1 <= n <= len(catalog)))
+                if chosen:
+                    return chosen[:4], "模型选材"
+    return [], "未选中来源"
+
+
+def stream_portfolio_answer(conversation_id, portfolio_id, history, question):
+    with SessionLocal() as db:
+        doc = db.get(Portfolio, portfolio_id)
+        if doc is None:
+            yield _sse_frame({"type": "error", "detail": "经历档案不存在"})
+            return
+        title, entries, revision = doc.title, doc.entries, doc.revision
+    catalog = [{"编号": i, "类型": e["kind"], "标题": e["title"], "摘要": e["content"][:90]} for i, e in enumerate(entries, 1)]
+    yield _sse_frame({"type": "tool", "name": "list_sources", "summary": f"查找《{title}》中的 {len(entries)} 条来源"})
+    citations = []
+    try:
+        llm = get_llm()
+        numbers, method = choose_sources(llm, catalog, question, history) if catalog else ([], "无来源")
+        # 分工口述能确认归属；贡献类问题还要独立核对工程材料。
+        contribution = any(word in question for word in ("做了什么", "分工", "贡献", "负责", "简历"))
+        if contribution and numbers and all(entries[n - 1]["kind"] == "note" for n in numbers):
+            materials = [(i, item) for i, item in enumerate(catalog, 1) if item["类型"] == "material"]
+            if materials:
+                context = " ".join(entries[n - 1]["content"][:400] for n in numbers)
+                subset = [dict(item, 编号=j) for j, (_, item) in enumerate(materials, 1)]
+                yield _sse_frame({"type": "tool", "name": "find_material", "summary": "按已查到的分工核对技术材料"})
+                extra, _ = choose_sources(llm, subset, "只选最贴合本人负责模块的一份技术材料。分工：" + context, [])
+                numbers.extend(materials[j - 1][0] for j in extra[:1])
+        for n in numbers:
+            e = entries[n - 1]
+            citations.append({"portfolio_id": portfolio_id, "source_id": e["id"], "title": e["title"],
+                              "revision": revision, "content": e["content"][:2400]})
+            yield _sse_frame({"type": "tool", "name": "read_sources", "summary": method + " · " + e["title"]})
+        if citations:
+            evidence = "\n".join(f"[{i}] {c['title']}\n{c['content']}" for i, c in enumerate(citations, 1))
+            messages = [{"role": "system", "content": "你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。"
+                         "每项事实注明[编号]。分开说明本人、共同负责、队友工作。工程代码能证明模块存在，不能证明作者。"
+                         "不得将团队指标或未指名的调试成果归给用户。缺个人细节时只问一个具体问题。回答在250字内。"},
+                        *history[-6:], {"role": "user", "content": f"档案：{title}\n资料：\n{evidence}\n问题：{question}"}]
+            answer = llm.chat_complete(messages).strip()
+            if not answer:
+                raise LLMError("模型返回空答案")
+        else:
+            answer = "本轮未取得可引用的材料。哪一条记录能说明你的分工？"
+    except LLMError as exc:
+        yield _sse_frame({"type": "error", "detail": f"档案模型调用失败：{exc}"})
+        return
+    message_id = _save_assistant_message(conversation_id, answer, citations)
+    yield _sse_frame({"type": "delta", "text": answer})
+    yield _sse_frame({"type": "done", "citations": citations, "message_id": message_id})

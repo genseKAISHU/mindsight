@@ -9,6 +9,7 @@ class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
     question: str = Field(min_length=1, max_length=2000, description="用户提问")
+    portfolio_id: int | None = Field(default=None, ge=1)
     conversation_id: int | None = Field(default=None, description="复用会话 id，空则新建")
 
 
