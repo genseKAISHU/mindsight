@@ -20,9 +20,11 @@ _base_url = make_url(
 _test_url = _base_url.set(database="mindsight_test")
 os.environ["DB_URL"] = _test_url.render_as_string(hide_password=False)
 
-# 测试默认走 mock LLM + 内存向量库: 不依赖 Ollama、不污染开发库 chroma_data
-os.environ.setdefault("LLM_PROVIDER", "mock")
-os.environ.setdefault("CHROMA_MODE", "ephemeral")
+# 测试强制走 mock LLM + 内存向量库: 不依赖 Ollama、不污染开发库 chroma_data
+# 注意: 上面的 load_dotenv 已经把 .env 里的 LLM_PROVIDER=ollama 写进 os.environ,
+# 用 setdefault 不会被覆盖 → Ollama 开着时测试会真的去打本地模型(推理慢,期间 MySQL 掐连接)
+os.environ["LLM_PROVIDER"] = "mock"
+os.environ["CHROMA_MODE"] = "ephemeral"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
