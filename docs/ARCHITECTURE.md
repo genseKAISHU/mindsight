@@ -2,7 +2,11 @@
 
 > agent 禁止擅自修改本文件。接口变化必须由人类确认后在此同步。
 
-## 总体架构
+## 当前入口与实现边界
+
+首页为经历档案，使用 portfolio 表和 /api/portfolios 路由，详细字段与生成接口见末节。旧记录从 /today、/timeline、/search、/chat 进入，原 card 单分类与经历多分类分别保存。对话 Agent 目前只操作卡片与统计，经历草稿通过独立接口调用模型。下列 v0 表格保留早期卡片链路的契约。
+
+## 卡片链路架构
 
 ```text
 Vue3 前端（录入/时间流/搜索/对话 4 页）
@@ -37,7 +41,7 @@ FastAPI 后端（routers → services → models）
 | PUT | /api/cards/{id} | 更新 |
 | DELETE | /api/cards/{id} | 删除 |
 | GET | /api/tags | 全部标签 |
-| GET | /api/search?q=&tag= | 全文搜索（FTS5），支持标签过滤 |
+| GET | /api/search?q=&tag= | 全文搜索（MySQL FULLTEXT ngram），支持标签过滤 |
 | POST | /api/chat | 发起对话，返回 `{conversation_id, message_id}` |
 | GET | /api/chat/{conversation_id}/stream | SSE 流式回答，消息结束带 `citations: [{card_id, content, score}]` |
 | GET | /api/conversations | 会话列表 |
@@ -69,7 +73,7 @@ FastAPI 后端（routers → services → models）
 
 | 路由 | 页面 | 依赖组件 |
 |---|---|---|
-| / | 录入页（心情卡/知识卡切换、标签输入） | Element Plus Form/Input/Tag |
+| /today | 录入页（心情卡/知识卡切换、标签输入） | Element Plus Form/Input/Tag |
 | /timeline | 时间流（卡片列表、分页） | el-card |
 | /search | 搜索页（关键词 + 标签过滤） | el-input + el-select |
 | /chat | 对话页（会话列表 + 流式气泡 + 引用角标） | 自研消息列表 |

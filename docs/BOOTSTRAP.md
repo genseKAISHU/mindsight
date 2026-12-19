@@ -1,5 +1,7 @@
 # BOOTSTRAP.md —— 从零到可运行 demo 的总操作手册
 
+> 历史记录。当前产品定位和里程碑以 docs/PROJECT.md、docs/TASKS.md 为准。
+
 > 用法：按顺序执行 ① 环境准备（一次性）→ ② 启动 Claude Code → ③ 粘贴对应模块的执行指令。
 > 所有模块的"执行指令"都写在各自 spec 的最后（M0–M3 已备好）。
 

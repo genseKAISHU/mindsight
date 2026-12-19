@@ -1,6 +1,6 @@
 # MindSight「心知」
 
-本地优先的个人心情记录与知识管理一体化笔记系统:卡片式速记(心情卡/知识卡)、时间流、全文搜索、基于个人笔记的 RAG 问答(引用溯源、流式输出)、热力图与情绪曲线、每日回顾与随机漫步。
+面向大学学习与实践的本地经历档案。按经历保存长笔记、源码位置和材料说明，选取原文整理经验与简历草稿。产品范围见 [PROJECT.md](docs/PROJECT.md)，阶段计划见 [TASKS.md](docs/TASKS.md)。
 
 技术栈:FastAPI + SQLAlchemy 2.0 + MySQL 8(FULLTEXT ngram)+ Chroma;Vue3 + Vite + Element Plus + ECharts;LLM 走统一抽象层(默认 Ollama 本地模型,无 Ollama 时 MOCK 兜底)。
 

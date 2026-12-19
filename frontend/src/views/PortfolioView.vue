@@ -86,12 +86,17 @@ async function generate(purpose) {
 <template>
   <div class="workspace">
     <header><h1>经历档案</h1><button :disabled="busy" @click="create">新建经历</button></header>
-    <label>浏览分类
-      <select v-model="category"><option value="">全部经历</option><option v-for="(name,key) in labels" :key="key" :value="key">{{ name }}</option></select>
-    </label>
-    <nav aria-label="最近编辑的经历">
-      <button v-for="item in visible" :key="item.id" :disabled="busy" :aria-pressed="doc?.id === item.id" @click="open(item.id)">{{ item.title }}</button>
-      <p v-if="!visible.length && !busy">{{ documents.length ? '这个分类下还没有经历。' : '从一次竞赛、一个项目或一段学习经历开始建档。' }}</p>
+    <div class="filters" role="group" aria-label="浏览分类">
+      <button v-for="(name,key) in {'': '全部经历', ...labels}" :key="key"
+        :aria-pressed="category === key" @click="category = key">{{ name }}</button>
+    </div>
+    <nav class="directory" aria-label="最近编辑的经历">
+      <button v-for="item in visible" :key="item.id" :disabled="busy"
+        :aria-pressed="doc?.id === item.id" @click="open(item.id)">
+        <strong>{{ item.title }}</strong>
+        <span>{{ item.categories.map(key => labels[key]).join(' · ') || '未分类' }}</span>
+      </button>
+      <p v-if="!visible.length && !busy && !doc">{{ documents.length ? '这个分类下还没有经历。' : '从一次竞赛、一个项目或一段学习经历开始建档。' }}</p>
     </nav>
     <p role="status" aria-live="polite">{{ busy ? '处理中…' : notice }}</p>
     <form v-if="doc" @submit.prevent="run(save)">
@@ -108,7 +113,7 @@ async function generate(purpose) {
         </fieldset>
         <div class="actions"><button type="button" @click="add('note')">添加长笔记</button><button type="button" @click="add('material')">添加材料</button></div>
         <section v-if="doc.entries.length"><h2>经验与简历草稿</h2>
-          <label>生成依据（取正文前 8000 字）<select v-model="sourceId"><option v-for="(e,i) in doc.entries" :key="e.id" :value="e.id">{{ i + 1 }} · {{ e.title || '待填写标题' }}</option></select></label>
+          <label>生成依据（取正文前 8000 字）<el-select v-model="sourceId" aria-label="生成依据" :disabled="busy"><el-option v-for="(e,i) in doc.entries" :key="e.id" :value="e.id" :label="(i + 1) + ' · ' + (e.title || '待填写标题')" /></el-select></label>
           <a v-if="sourceId" :href="'#' + sourceId" @click.prevent="documentScroll(sourceId)">查看所选原文</a>
           <div class="actions"><button v-for="(name,key) in {resume:'整理简历表述',review:'归纳可复用经验'}" :key="key" type="button" @click="$event.target.form.reportValidity() && run(() => generate(key))">{{ name }}</button></div>
           <label>可编辑草稿<textarea v-model="doc.draft" rows="7" maxlength="30000"></textarea></label>
@@ -136,5 +141,19 @@ fieldset { min-width:0; border:1px solid var(--line); border-radius:10px; margin
 fieldset.editor { padding:0; border:0; }
 legend, a { color:var(--primary); }
 [role=status] { color:var(--ink-2); }
+.filters { display:flex; flex-wrap:wrap; gap:4px; padding-bottom:10px; border-bottom:1px solid var(--line); }
+.filters button { background:transparent; border:0; border-radius:var(--radius-sm); color:var(--ink-2); }
+.filters button[aria-pressed=true] { background:var(--primary-soft); color:var(--primary); font-weight:600; }
+button:hover:not(:disabled) { background:var(--bg-hover); }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+header button, .save { background:var(--primary); color:var(--primary-ink); border-color:transparent; }
+header button:hover:not(:disabled), .save:hover:not(:disabled) { background:var(--primary-hover); }
+.directory { display:grid; gap:0; }
+.directory button { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:16px 12px;
+  text-align:left; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; }
+.directory span, .directory p { color:var(--ink-2); font-size:14px; }
+.directory p { padding:24px 0; }
+fieldset.editor { background:var(--bg-raised); border:1px solid var(--line); padding:clamp(14px,3vw,30px);
+  border-radius:var(--radius-lg); box-shadow:var(--shadow-sm); }
+.categories input { accent-color:var(--primary); }
 </style>
-

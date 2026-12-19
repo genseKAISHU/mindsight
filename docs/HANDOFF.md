@@ -1,5 +1,7 @@
 # HANDOFF.md —— 2026-10-24 通宵开发交接文档(第二夜更新)
 
+> 历史记录。当前产品定位和里程碑以 docs/PROJECT.md、docs/TASKS.md 为准。
+
 > 本文档由当夜主力 agent 撰写,面向任何接手的 agent。读完本文即可继续干活,无需重考古。
 > 配套读:`README.md`(启动)、`docs/TASKS.md`(看板)、`docs/MODULES/`(M2-M7 spec)、`demo-script.md`(演示)。
 
