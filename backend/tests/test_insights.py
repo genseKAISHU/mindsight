@@ -19,7 +19,7 @@ def test_perspectives_list(client):
     r = client.get("/api/insights/perspectives")
     assert r.status_code == 200
     body = r.json()
-    assert len(body) == 6
+    assert len(body) == 3
     keys = {p["key"] for p in body}
     assert keys == set(PERSPECTIVES.keys())
     assert all("name" in p and "desc" in p and "icon" in p for p in body)
@@ -28,11 +28,11 @@ def test_perspectives_list(client):
 def test_run_insight_mock(client, db, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "mock")
     _mk_cards(db, 8)
-    r = client.post("/api/insights/run", json={"perspective": "cbt"})
+    r = client.post("/api/insights/run", json={"perspective": "summary"})
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["perspective"] == "cbt"
-    assert "认知行为疗法" in body["title"] or body["title"].startswith("认知CBT") or body["title"]
+    assert body["perspective"] == "summary"
+    assert body["title"].startswith("要点提炼")
     assert body["content"]  # mock 回声非空
     assert isinstance(body["cards_used"], list) and len(body["cards_used"]) == 8
 
@@ -53,7 +53,7 @@ def test_run_insight_not_enough_cards(client, db):
 
     db.add(Card(type="note", content="只有一张卡"))
     db.commit()
-    r = client.post("/api/insights/run", json={"perspective": "values"})
+    r = client.post("/api/insights/run", json={"perspective": "tasks"})
     assert r.status_code == 400
     assert "不足" in r.json()["detail"]
 

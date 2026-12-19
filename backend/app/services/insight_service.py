@@ -1,4 +1,4 @@
-"""洞察引擎: 近期卡片 → 六视角 prompt → LLM 报告 → 落库。"""
+"""洞察引擎: 近期卡片 → 三视角 prompt → LLM 报告 → 落库。"""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def run_insight(db: Session, perspective: str) -> InsightReport:
 
     cards = _recent_cards(db)
     if len(cards) < 5:
-        raise HTTPException(status_code=400, detail="近三周卡片不足 5 张,先多写几篇再来照镜子吧")
+        raise HTTPException(status_code=400, detail="近三周卡片不足 5 张,请补充记录后再生成分析")
 
     try:
         from app.llm import get_llm

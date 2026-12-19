@@ -19,3 +19,4 @@
 | done | 体验修复与设计升维(星网/纸纹/拖拽打标签) | docs/HANDOFF.md §设计 | — | 10/24 | 待人工验收 |
 | done | 前端整体重设计(双主题) | 无独立 spec,设计 tokens 见 frontend/src/styles/ | M1 | 10/24 | 待人工验收 |
 | done | 知识卡 Markdown 切换与 60 条长知识卡扩充 | 用户补充需求,另含开题 PPT 流程图/E-R 图 | M1、M3 | 10/26 | 10/27 |
+| done | 经历档案首版与洞察三视角 | ARCHITECTURE.md 经历档案 | M1、M7 | 12/19 | 待人工验收 |

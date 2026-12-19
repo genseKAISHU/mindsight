@@ -80,3 +80,9 @@ FastAPI 后端（routers → services → models）
 - 后端：`conda activate bishe` → `cd backend` → `uvicorn app.main:app --reload`（默认 http://127.0.0.1:8000，/docs 可见 API 文档）
 - 前端：`cd frontend` → `npm run dev`（Vite 代理 /api → 127.0.0.1:8000）
 - `chroma_data/` 目录与 `.env` 加入 .gitignore
+
+## 经历档案
+
+首页 / 展示按最近编辑排序的经历，原速记页移至 /today。portfolio 独立存储标题、多选分类（course、competition、project、research、other）、概况、带 UUID 的长笔记或材料、已保存的草稿和版本号。材料保存位置与说明。旧 card 接口和数据保留。
+
+GET /api/portfolios 返回目录，POST 创建；GET /api/portfolios/{id} 返回详情，PUT 携带 revision 原子保存，版本冲突返回 409。POST /api/portfolios/{id}/draft 接受 revision、source_id、purpose（review 或 resume），取指定来源正文前 8000 字生成候选表述。返回文本和来源，由用户核实并保存。

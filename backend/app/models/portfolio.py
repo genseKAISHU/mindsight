@@ -1,0 +1,22 @@
+"""经历档案及其可独立引用的笔记和材料。"""
+
+from datetime import datetime
+
+from sqlalchemy import JSON, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class Portfolio(Base):
+    __tablename__ = "portfolio"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    categories: Mapped[list] = mapped_column(JSON)
+    entries: Mapped[list] = mapped_column(JSON)
+    overview: Mapped[str] = mapped_column(JSON)
+    draft: Mapped[str] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(default=1)
+    updated_at: Mapped[datetime] = mapped_column(default=datetime.now, onupdate=datetime.now)
+

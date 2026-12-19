@@ -1,4 +1,4 @@
-"""洞察路由: 六视角定义 / 生成报告 / 报告列表与详情。"""
+"""洞察路由: 三视角定义 / 生成报告 / 报告列表与详情。"""
 
 import json
 from datetime import datetime
@@ -49,7 +49,7 @@ class InsightRunIn(BaseModel):
 
 @router.get("/perspectives", response_model=list[PerspectiveOut])
 def list_perspectives():
-    """六视角定义(前端卡片展示用)。"""
+    """三视角定义(前端卡片展示用)。"""
     return [PerspectiveOut(key=k, **{f: v[f] for f in ("name", "icon", "desc")}) for k, v in PERSPECTIVES.items()]
 
 

@@ -1,6 +1,6 @@
 <script setup>
 /**
- * 洞察页(/insights): 热力图 + 情绪曲线 + 总览 + 心灵棱镜(六视角)。
+ * 洞察页(/insights): 热力图 + 情绪曲线 + 总览 + 记录洞察(三视角)。
  * ECharts 按需引入,主题切换时重建图表。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -22,7 +22,7 @@ const curveEl = ref(null)
 let heatChart = null
 let curveChart = null
 
-/* —— 心灵棱镜(六视角) —— */
+/* —— 记录洞察(三视角) —— */
 const perspectives = ref([])
 const reports = ref([])
 const running = ref('') // 正在运行的视角 key
@@ -299,11 +299,11 @@ onBeforeUnmount(() => {
       <p class="curve-note text-faint">分数来自每日心情卡的情绪均分:开心 +2 → 愤怒 −2.5</p>
     </section>
 
-    <!-- 心灵棱镜: 六视角 -->
+    <!-- 记录洞察: 三视角 -->
     <section class="panel">
       <div class="panel-head">
-        <h2 class="panel-title font-display">心灵棱镜</h2>
-        <span class="panel-sub mono">六面镜子 · 本地模型生成</span>
+        <h2 class="panel-title font-display">记录洞察</h2>
+        <span class="panel-sub mono">基于近期记录生成</span>
       </div>
       <div class="prism-grid">
         <button
@@ -317,7 +317,7 @@ onBeforeUnmount(() => {
           <span class="prism-icon">{{ p.icon }}</span>
           <span class="prism-name font-display">{{ p.name }}</span>
           <span class="prism-desc">{{ p.desc }}</span>
-          <span class="prism-cta mono">{{ running === p.key ? '正在照镜子…' : '照一照 →' }}</span>
+          <span class="prism-cta mono">{{ running === p.key ? '正在生成…' : '生成分析 →' }}</span>
         </button>
       </div>
 
@@ -470,7 +470,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* —— 心灵棱镜 —— */
+/* —— 记录洞察 —— */
 .prism-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

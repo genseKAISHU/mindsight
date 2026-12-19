@@ -1,6 +1,6 @@
 import http from './http'
 
-/** 六视角定义 */
+/** 三视角定义 */
 export function listPerspectives() {
   return http.get('/insights/perspectives')
 }
