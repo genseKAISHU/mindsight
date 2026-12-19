@@ -23,6 +23,11 @@ class Card(Base):
     mood: Mapped[str | None] = mapped_column(
         String(32), nullable=True, comment="心情卡情绪标签，v0 手工输入"
     )
+    category: Mapped[str | None] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="大学生活归档分类：course 课程 / competition 竞赛 / project 项目 / other 其他",
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.now, onupdate=datetime.now, nullable=False

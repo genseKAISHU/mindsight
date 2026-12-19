@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.constants.categories import normalize_category
 from app.models import Card, Tag
 from app.models.associations import card_tag
 from app.schemas.card import CardCreate, CardUpdate
@@ -52,7 +53,12 @@ def _sync_vector_remove(card_id: int) -> None:
 
 def create_card(db: Session, data: CardCreate) -> Card:
     mood = normalize_mood(data.mood)
-    card = Card(type=data.type, content=data.content, mood=mood)
+    card = Card(
+        type=data.type,
+        content=data.content,
+        mood=mood,
+        category=normalize_category(data.category),
+    )
     card.tags = _get_or_create_tags(db, data.tag_names)
     db.add(card)
     db.commit()
@@ -97,13 +103,17 @@ def list_cards(
     page_size: int,
     type: str | None = None,
     tag: str | None = None,
+    category: str | None = None,
 ) -> tuple[list[Card], int]:
-    """时间流分页; 可选按类型/标签过滤(标签精确名匹配)。"""
+    """时间流分页; 可选按类型/标签/生活分类过滤。"""
     base = select(Card)
     if type in ("note", "mood"):
         base = base.where(Card.type == type)
     if tag:
         base = base.where(Card.tags.any(Tag.name == tag))
+    if category:
+        key = normalize_category(category)
+        base = base.where(Card.category == key)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     cards = db.scalars(
         base.order_by(Card.created_at.desc(), Card.id.desc())
@@ -123,6 +133,8 @@ def update_card(db: Session, card_id: int, data: CardUpdate) -> Card:
     for field, value in payload.items():
         if field == "mood":
             value = normalize_mood(value)
+        elif field == "category":
+            value = normalize_category(value)
         setattr(card, field, value)
 
     db.commit()

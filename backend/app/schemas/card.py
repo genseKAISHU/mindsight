@@ -12,6 +12,9 @@ class CardCreate(BaseModel):
     type: Literal["note", "mood"]
     content: str = Field(min_length=1, max_length=10000, description="卡片正文")
     mood: str | None = Field(default=None, max_length=32, description="心情卡情绪，仅心情卡使用")
+    category: Literal["course", "competition", "project", "other"] | None = Field(
+        default=None, description="大学生活归档分类：课程/竞赛/项目/其他"
+    )
     tag_names: list[str] = Field(default_factory=list, description="标签名列表，自动去重")
 
     @field_validator("tag_names")
@@ -26,6 +29,7 @@ class CardUpdate(BaseModel):
     type: Literal["note", "mood"] | None = None
     content: str | None = Field(default=None, min_length=1, max_length=10000)
     mood: str | None = Field(default=None, max_length=32)
+    category: Literal["course", "competition", "project", "other"] | None = None
     tag_names: list[str] | None = None
 
     @field_validator("tag_names")
@@ -45,6 +49,7 @@ class CardOut(BaseModel):
     type: str
     content: str
     mood: str | None
+    category: str | None
     tag_names: list[str]
     created_at: datetime
     updated_at: datetime

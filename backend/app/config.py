@@ -43,3 +43,12 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "")
 
 # RAG 向量检索 Top-K
 RAG_TOP_K = int(os.getenv("RAG_TOP_K", "5"))
+
+
+def auto_tag_mood_enabled() -> bool:
+    """是否为心情卡做「情绪自动标注」后台任务。
+
+    心情打卡已降级为可选附带功能：默认关闭，避免录入后还要等本地模型标注。
+    .env 里设 AUTO_TAG_MOOD=true 可重新开启（演示用）。
+    """
+    return os.getenv("AUTO_TAG_MOOD", "false").strip().lower() in {"1", "true", "yes", "on"}

@@ -18,3 +18,4 @@
 | done | M8 设置页+模型切换面板+导入导出 | MODULES/M8-settings.md | M3 | 10/24 | 待人工验收(真机三步探测全绿,页面评审 9/10) |
 | done | 体验修复与设计升维(星网/纸纹/拖拽打标签) | docs/HANDOFF.md §设计 | — | 10/24 | 待人工验收 |
 | done | 前端整体重设计(双主题) | 无独立 spec,设计 tokens 见 frontend/src/styles/ | M1 | 10/24 | 待人工验收 |
+| done | 知识卡 Markdown 切换与 60 条长知识卡扩充 | 用户补充需求,另含开题 PPT 流程图/E-R 图 | M1、M3 | 10/26 | 10/27 |

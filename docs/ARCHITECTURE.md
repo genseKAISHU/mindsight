@@ -17,7 +17,7 @@ FastAPI 后端（routers → services → models）
 
 | 表 | 字段（v0） | 说明 |
 |---|---|---|
-| Card | id, type('note'/'mood'), content, mood(可选), created_at, updated_at | 心情卡/知识卡共用；mood 为心情卡情绪标签（v0 手工输入） |
+| Card | id, type('note'/'mood'), content, mood(可选), category(可选), created_at, updated_at | 心情卡/知识卡共用；mood 为心情卡情绪标签；category 为大学生活归档分类（course/competition/project/other） |
 | Tag | id, name(unique) | 标签 |
 | CardTag | card_id, tag_id | 多对多 |
 | Link | id, from_card_id, to_card_id, note | 双链（v0 建表即可，功能 M4+） |
@@ -31,8 +31,8 @@ FastAPI 后端（routers → services → models）
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | /api/health | `{"status":"ok"}` |
-| POST | /api/cards | 创建卡片 `{type, content, mood?, tag_names?[]}` |
-| GET | /api/cards | 时间流分页（按 created_at 倒序） |
+| POST | /api/cards | 创建卡片 `{type, content, mood?, category?, tag_names?[]}` |
+| GET | /api/cards | 时间流分页（按 created_at 倒序；支持 `type` / `tag` / `category` 过滤） |
 | GET | /api/cards/{id} | 详情 |
 | PUT | /api/cards/{id} | 更新 |
 | DELETE | /api/cards/{id} | 删除 |
@@ -41,6 +41,9 @@ FastAPI 后端（routers → services → models）
 | POST | /api/chat | 发起对话，返回 `{conversation_id, message_id}` |
 | GET | /api/chat/{conversation_id}/stream | SSE 流式回答，消息结束带 `citations: [{card_id, content, score}]` |
 | GET | /api/conversations | 会话列表 |
+| GET | /api/experience/archive | 大学生活归档总览：各分类记录条数 |
+| POST | /api/experience/condense | 经验凝结 `{category?, days?}` → `{summary, card_ids, card_count, llm_used}` |
+| GET | /api/experience/condense?category=&days= | 同上，GET 版便于直接演示 |
 
 ## LLM 抽象层（backend/app/llm）
 

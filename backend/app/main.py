@@ -6,8 +6,23 @@ from fastapi import FastAPI
 
 from app import models  # noqa: F401  确保所有模型注册到 Base.metadata
 from app.database import Base, engine
-from app.migrations import ensure_conversation_summary, ensure_fulltext_index
-from app.routers import cards, chat, health, insights, review, search, settings, stats, tags
+from app.migrations import (
+    ensure_card_category,
+    ensure_conversation_summary,
+    ensure_fulltext_index,
+)
+from app.routers import (
+    cards,
+    chat,
+    experience,
+    health,
+    insights,
+    review,
+    search,
+    settings,
+    stats,
+    tags,
+)
 
 
 @asynccontextmanager
@@ -18,6 +33,8 @@ async def lifespan(_: FastAPI):
     ensure_fulltext_index(engine)
     # 给 conversation 补 summary 列（M6 会话记忆,幂等）
     ensure_conversation_summary(engine)
+    # 给 card 补 category 列（大学生活归档分类,幂等）
+    ensure_card_category(engine)
     yield
 
 
@@ -32,6 +49,7 @@ app.include_router(stats.router)
 app.include_router(review.router)
 app.include_router(insights.router)
 app.include_router(settings.router)
+app.include_router(experience.router)
 
 
 @app.get("/")

@@ -49,6 +49,42 @@ def ensure_fulltext_index(engine: sa.Engine) -> None:
         conn.commit()
 
 
+def ensure_card_category(engine: sa.Engine) -> None:
+    """幂等地为 card 表补 category 列（大学生活归档分类）。
+
+    create_all 不会给已存在的表加列，老库需要这条 ALTER；新库由建表覆盖。
+    """
+
+    with engine.connect() as conn:
+        schema = conn.execute(sa.text("SELECT DATABASE()")).scalar_one()
+        table_exists = conn.execute(
+            sa.text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE table_schema = :schema AND table_name = 'card'"
+            ),
+            {"schema": schema},
+        ).scalar_one()
+        if not table_exists:
+            return
+        exists = conn.execute(
+            sa.text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE table_schema = :schema AND table_name = 'card' "
+                "AND column_name = 'category'"
+            ),
+            {"schema": schema},
+        ).scalar_one()
+        if exists:
+            return
+        conn.execute(
+            sa.text(
+                "ALTER TABLE card ADD COLUMN category VARCHAR(16) NULL "
+                "COMMENT '大学生活归档分类: course/competition/project/other'"
+            )
+        )
+        conn.commit()
+
+
 def ensure_conversation_summary(engine: sa.Engine) -> None:
     """幂等地为 conversation 表补 summary 列(M6 会话记忆)。
 

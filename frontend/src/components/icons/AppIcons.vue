@@ -104,6 +104,17 @@ defineProps({
       <path d="M8 8h7M8 11.5h7M8 15h4" />
     </template>
 
+    <!-- 富文本预览 -->
+    <template v-else-if="name === 'preview'">
+      <rect x="4" y="5" width="16" height="14" rx="2" />
+      <path d="M7 9h10M7 12h7M7 15h4" />
+    </template>
+
+    <!-- Markdown 代码符号 -->
+    <template v-else-if="name === 'code'">
+      <path d="M9 7L4 12l5 5M15 7l5 5-5 5" />
+    </template>
+
     <!-- 编辑 -->
     <template v-else-if="name === 'edit'">
       <path d="M4 20l1-4L16 5a2 2 0 0 1 3 3L8 19z" />

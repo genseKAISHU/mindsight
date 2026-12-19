@@ -6,8 +6,10 @@
 import { reactive, ref, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from './icons/AppIcons.vue'
+import MarkdownModeSwitch from './MarkdownModeSwitch.vue'
 import { MOODS } from '../constants/moods'
 import { updateCard } from '../api/cards'
+import { renderMarkdown } from '../utils/md'
 
 const props = defineProps({
   card: { type: Object, default: null }
@@ -18,6 +20,7 @@ const emit = defineEmits(['close', 'saved'])
 const form = reactive({ type: 'note', content: '', mood: '', tagInput: '', tags: [] })
 const saving = ref(false)
 const textareaEl = ref(null)
+const editorMode = ref('md')
 
 watch(
   () => props.card,
@@ -28,6 +31,7 @@ watch(
     form.mood = c.mood || ''
     form.tags = [...(c.tag_names || [])]
     form.tagInput = ''
+    editorMode.value = c.type === 'note' ? 'md' : 'rich'
     await nextTick()
     const el = textareaEl.value
     if (el) {
@@ -43,6 +47,12 @@ function addTag() {
   const name = form.tagInput.trim().replace(/^#/, '')
   if (name && !form.tags.includes(name) && form.tags.length < 8) form.tags.push(name)
   form.tagInput = ''
+}
+
+function setType(type) {
+  form.type = type
+  editorMode.value = type === 'note' ? 'md' : 'rich'
+  if (type !== 'mood') form.mood = ''
 }
 
 function esc(e) {
@@ -78,19 +88,30 @@ async function save() {
       <div class="modal-card" role="dialog" aria-modal="true">
         <header class="modal-head">
           <div class="type-switch">
-            <button class="mbtn" :class="{ on: form.type === 'mood' }" @click="form.type = 'mood'">心情卡</button>
-            <button class="mbtn" :class="{ on: form.type === 'note' }" @click="form.type = 'note'">知识卡</button>
+            <button class="mbtn" :class="{ on: form.type === 'mood' }" @click="setType('mood')">心情卡</button>
+            <button class="mbtn" :class="{ on: form.type === 'note' }" @click="setType('note')">知识卡</button>
           </div>
+          <MarkdownModeSwitch v-if="form.type === 'note'" v-model="editorMode" />
           <button class="close-btn" @click="emit('close')"><AppIcon name="close" :size="16" /></button>
         </header>
 
         <textarea
+          v-if="form.type === 'mood' || editorMode === 'md'"
           ref="textareaEl"
           v-model="form.content"
           class="edit-text"
           rows="6"
           maxlength="10000"
         ></textarea>
+        <div
+          v-else
+          class="edit-preview md-body"
+          title="点击切换到 Markdown 编辑"
+          @click="editorMode = 'md'"
+        >
+          <div v-if="form.content.trim()" v-html="renderMarkdown(form.content)"></div>
+          <span v-else class="text-faint">富文本预览</span>
+        </div>
 
         <div v-if="form.type === 'mood'" class="edit-mood">
           <button
@@ -165,9 +186,13 @@ async function save() {
 
 .modal-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 10px;
   margin-bottom: 12px;
+}
+
+.modal-head .close-btn {
+  margin-left: auto;
 }
 
 .type-switch {
@@ -226,6 +251,75 @@ async function save() {
   min-height: 140px;
   border-bottom: 1px dashed var(--line);
   padding-bottom: 10px;
+}
+
+.edit-preview {
+  width: 100%;
+  min-height: 180px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 0 2px 10px;
+  border-bottom: 1px dashed var(--line);
+  color: var(--ink);
+  font-size: 15.5px;
+  line-height: 1.85;
+  cursor: text;
+}
+
+.edit-preview :deep(.md-p) {
+  margin: 0 0 8px;
+}
+
+.edit-preview :deep(.md-h) {
+  margin: 9px 0 5px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.edit-preview :deep(.md-h-1) { font-size: 21px; }
+.edit-preview :deep(.md-h-2) { font-size: 18px; }
+.edit-preview :deep(.md-h-3),
+.edit-preview :deep(.md-h-4) { font-size: 15px; }
+
+.edit-preview :deep(.md-ul),
+.edit-preview :deep(.md-ol) {
+  margin: 4px 0 8px;
+  padding-left: 22px;
+}
+
+.edit-preview :deep(.md-li) {
+  margin: 2px 0;
+}
+
+.edit-preview :deep(.md-blockquote) {
+  margin: 8px 0;
+  padding: 5px 12px;
+  border-left: 3px solid var(--gold);
+  background: var(--gold-soft);
+  color: var(--ink-2);
+}
+
+.edit-preview :deep(.md-code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.edit-preview :deep(.md-pre) {
+  max-width: 100%;
+  margin: 8px 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .edit-mood {

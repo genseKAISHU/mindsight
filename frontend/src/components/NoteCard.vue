@@ -7,6 +7,7 @@ import { computed, ref } from 'vue'
 import AppIcon from './icons/AppIcons.vue'
 import { moodColor, isKnownMood } from '../constants/moods'
 import { relativeTime, clockTime, isToday } from '../utils/time'
+import { renderMarkdown } from '../utils/md'
 
 const props = defineProps({
   card: { type: Object, required: true },
@@ -47,6 +48,7 @@ function onDrop(e) {
 }
 
 const isMood = computed(() => props.card.type === 'mood')
+const showMarkdown = computed(() => !isMood.value && !props.highlight)
 
 const stripeColor = computed(() => {
   if (isMood.value) return props.card.mood ? moodColor(props.card.mood) : 'var(--ink-3)'
@@ -95,7 +97,8 @@ const segments = computed(() => {
         <span class="card-time mono">{{ timeText }}</span>
       </header>
 
-      <p class="card-content">
+      <div v-if="showMarkdown" class="card-content md-card-content md-body" v-html="renderMarkdown(card.content)"></div>
+      <p v-else class="card-content">
         <template v-for="(seg, i) in segments" :key="i">
           <mark v-if="seg.hit" class="hit">{{ seg.text }}</mark>
           <template v-else>{{ seg.text }}</template>
@@ -258,8 +261,88 @@ export default { name: 'NoteCard' }
   font-size: 15px;
   line-height: 1.85;
   color: var(--ink);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.card-content.md-card-content :deep(.md-p) {
+  margin: 0 0 7px;
+}
+
+.card-content.md-card-content :deep(.md-p:last-child) {
+  margin-bottom: 0;
+}
+
+.card-content.md-card-content :deep(.md-h) {
+  margin: 8px 0 5px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.card-content.md-card-content :deep(.md-h-1) {
+  font-size: 20px;
+}
+
+.card-content.md-card-content :deep(.md-h-2) {
+  font-size: 17px;
+}
+
+.card-content.md-card-content :deep(.md-h-3),
+.card-content.md-card-content :deep(.md-h-4) {
+  font-size: 15px;
+}
+
+.card-content.md-card-content :deep(.md-ul),
+.card-content.md-card-content :deep(.md-ol) {
+  margin: 4px 0 8px;
+  padding-left: 22px;
+}
+
+.card-content.md-card-content :deep(.md-li) {
+  margin: 2px 0;
+}
+
+.card-content.md-card-content :deep(.md-blockquote) {
+  margin: 8px 0;
+  padding: 5px 12px;
+  border-left: 3px solid var(--gold);
+  color: var(--ink-2);
+  background: var(--gold-soft);
+}
+
+.card-content.md-card-content :deep(.md-code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.card-content.md-card-content :deep(.md-pre) {
+  max-width: 100%;
+  margin: 8px 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.card-content.md-card-content :deep(.md-hr) {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.card-content.md-card-content :deep(.md-link) {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .hit {
@@ -273,10 +356,17 @@ export default { name: 'NoteCard' }
 .compact .card-content {
   font-size: 13.5px;
   line-height: 1.7;
+  overflow: hidden;
+}
+
+.compact .card-content:not(.md-card-content) {
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
-  overflow: hidden;
+}
+
+.compact .md-card-content {
+  max-height: 7.2em;
 }
 
 .card-foot {

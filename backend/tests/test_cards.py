@@ -20,6 +20,23 @@ def test_create_note_card(client):
     assert sorted(data["tag_names"]) == sorted(["算法", "学习"])
 
 
+def test_markdown_content_round_trip(client):
+    markdown = "# 梯度下降\n\n**核心**: 沿损失函数负梯度更新参数。\n\n- 计算梯度\n- 更新权重"
+    created = _create(client, type="note", content=markdown, tag_names=["机器学习"]).json()
+    assert created["content"] == markdown
+
+    fetched = client.get(f"/api/cards/{created['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["content"] == markdown
+
+    updated = client.put(
+        f"/api/cards/{created['id']}",
+        json={"content": f"{markdown}\n\n> 记录于实验复盘"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["content"].endswith("> 记录于实验复盘")
+
+
 def test_create_mood_card_with_mood(client):
     resp = _create(client, type="mood", content="今天刷完题，状态回升", mood="充实", tag_names=["学习"])
     assert resp.status_code == 201

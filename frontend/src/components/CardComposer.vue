@@ -7,13 +7,15 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from './icons/AppIcons.vue'
+import MarkdownModeSwitch from './MarkdownModeSwitch.vue'
 import { MOODS } from '../constants/moods'
 import { createCard } from '../api/cards'
 import { appState, notifyCardChanged } from '../store/appState'
+import { renderMarkdown } from '../utils/md'
 
 const emit = defineEmits(['created'])
 
-const type = ref('mood')
+const type = ref('note')
 const content = ref('')
 const mood = ref('')
 const tagInput = ref('')
@@ -21,6 +23,7 @@ const tags = ref([])
 const submitting = ref(false)
 const textarea = ref(null)
 const focused = ref(false)
+const editorMode = ref('md')
 
 const typeMeta = computed(() =>
   type.value === 'mood'
@@ -108,23 +111,27 @@ async function submit() {
   <section class="composer" :class="{ focused, 'is-mood': type === 'mood' }">
     <!-- 类型切换 -->
     <div class="composer-top">
-      <div class="type-switch" role="tablist">
-        <button
-          v-for="t in ['mood', 'note']"
-          :key="t"
-          class="type-btn"
-          :class="{ on: type === t, note: t === 'note' }"
-          @click="type = t"
-        >
-          <AppIcon :name="t === 'mood' ? 'mood' : 'note'" :size="14" />
-          {{ t === 'mood' ? '心情卡' : '知识卡' }}
-        </button>
+      <div class="top-tools">
+        <div class="type-switch" role="tablist">
+          <button
+            v-for="t in ['mood', 'note']"
+            :key="t"
+            class="type-btn"
+            :class="{ on: type === t, note: t === 'note' }"
+            @click="type = t"
+          >
+            <AppIcon :name="t === 'mood' ? 'mood' : 'note'" :size="14" />
+            {{ t === 'mood' ? '心情卡' : '知识卡' }}
+          </button>
+        </div>
+        <MarkdownModeSwitch v-if="type === 'note'" v-model="editorMode" />
       </div>
       <span class="date-hint mono">{{ new Date().getMonth() + 1 }}月{{ new Date().getDate() }}日</span>
     </div>
 
     <!-- 正文 -->
     <textarea
+      v-if="type === 'mood' || editorMode === 'md'"
       ref="textarea"
       v-model="content"
       class="composer-input"
@@ -135,6 +142,18 @@ async function submit() {
       @keydown.ctrl.enter.prevent="submit"
       @keydown.meta.enter.prevent="submit"
     ></textarea>
+    <div
+      v-else
+      class="composer-preview md-body"
+      :class="{ empty: !content.trim() }"
+      title="点击切换到 Markdown 编辑"
+      @click="editorMode = 'md'"
+    >
+      <template v-if="content.trim()">
+        <div v-html="renderMarkdown(content)"></div>
+      </template>
+      <span v-else>富文本预览</span>
+    </div>
 
     <!-- 情绪色板(心情卡) -->
     <div v-if="type === 'mood'" class="mood-bar">
@@ -209,8 +228,14 @@ async function submit() {
 .composer-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   margin-bottom: 10px;
+}
+
+.top-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 /* —— 类型切换 —— */
@@ -249,6 +274,7 @@ async function submit() {
 }
 
 .date-hint {
+  margin-left: auto;
   font-size: 11px;
   color: var(--ink-3);
   letter-spacing: 0.1em;
@@ -270,6 +296,77 @@ async function submit() {
 
 .composer-input::placeholder {
   color: var(--ink-3);
+}
+
+.composer-preview {
+  min-height: 76px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 0 2px 3px;
+  color: var(--ink);
+  font-size: 15.5px;
+  line-height: 1.8;
+  cursor: text;
+}
+
+.composer-preview.empty {
+  color: var(--ink-3);
+}
+
+.composer-preview :deep(.md-p) {
+  margin: 0 0 7px;
+}
+
+.composer-preview :deep(.md-h) {
+  margin: 7px 0 4px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.composer-preview :deep(.md-h-1) { font-size: 20px; }
+.composer-preview :deep(.md-h-2) { font-size: 17px; }
+.composer-preview :deep(.md-h-3),
+.composer-preview :deep(.md-h-4) { font-size: 15px; }
+
+.composer-preview :deep(.md-ul),
+.composer-preview :deep(.md-ol) {
+  margin: 4px 0 8px;
+  padding-left: 22px;
+}
+
+.composer-preview :deep(.md-li) {
+  margin: 2px 0;
+}
+
+.composer-preview :deep(.md-blockquote) {
+  margin: 8px 0;
+  padding: 5px 12px;
+  border-left: 3px solid var(--gold);
+  background: var(--gold-soft);
+  color: var(--ink-2);
+}
+
+.composer-preview :deep(.md-code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.composer-preview :deep(.md-pre) {
+  max-width: 100%;
+  margin: 8px 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 /* —— 情绪色板 —— */
