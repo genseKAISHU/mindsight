@@ -25,7 +25,17 @@ class Entry(BaseModel):
     location: str = Field(default="", max_length=2048)
 
 
+class Candidate(BaseModel):
+    text: str = Field(max_length=30000)
+    purpose: Literal["resume", "review"]
+    source_id: UUID
+    source_title: str = Field(max_length=200)
+    excerpt: str = Field(max_length=8000)
+    revision: int = Field(ge=1)
+
+
 class Document(BaseModel):
+    candidates: list[Candidate] = Field(default_factory=list)
     model_config = ConfigDict(str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=200)
     categories: list[Category] = Field(default_factory=list)
@@ -80,9 +90,12 @@ def detail(portfolio_id: int, db: Session = Depends(get_db)):
 
 @router.put("/{portfolio_id}")
 def save(portfolio_id: int, payload: Save, db: Session = Depends(get_db)):
+    values = payload.model_dump(mode="json", exclude={"revision"})
+    if "candidates" not in payload.model_fields_set:
+        values.pop("candidates")
     result = db.execute(update(Portfolio).where(
         Portfolio.id == portfolio_id, Portfolio.revision == payload.revision
-    ).values(**payload.model_dump(mode="json", exclude={"revision"}), revision=payload.revision + 1))
+    ).values(**values, revision=payload.revision + 1))
     if not result.rowcount:
         find(db, portfolio_id)
         raise HTTPException(409, "档案已有新版本，请先保留本地修改再重新打开")
@@ -118,5 +131,6 @@ def draft(portfolio_id: int, payload: DraftRequest, db: Session = Depends(get_db
         raise HTTPException(503, "模型服务暂不可用，请重试或手动整理草稿") from exc
     if not answer:
         raise HTTPException(502, "模型返回了空草稿")
-    return {"text": answer, "source_id": source["id"], "source_title": source["title"]}
+    return Candidate(text=answer, source_id=source["id"], source_title=source["title"],
+                     excerpt=excerpt, revision=payload.revision, purpose=payload.purpose)
 

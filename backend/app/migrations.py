@@ -116,3 +116,11 @@ def ensure_conversation_summary(engine: sa.Engine) -> None:
             sa.text("ALTER TABLE conversation ADD COLUMN summary TEXT NULL")
         )
         conn.commit()
+
+
+def ensure_portfolio_candidates(engine: sa.Engine) -> None:
+    """已有经历保留自由文本草稿；结构化候选从首次生成开始保存。"""
+    with engine.begin() as conn:
+        columns = sa.inspect(conn).get_columns("portfolio")
+        if all(column["name"] != "candidates" for column in columns):
+            conn.execute(sa.text("ALTER TABLE portfolio ADD COLUMN candidates JSON NULL"))

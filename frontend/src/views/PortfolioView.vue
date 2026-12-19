@@ -11,6 +11,21 @@ const doc = ref(null)
 const baseline = ref('')
 const category = ref('')
 const sourceId = ref('')
+const query = ref('')
+const matches = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  if (!needle || !doc.value) return []
+  return doc.value.entries.flatMap(entry => {
+    const fields = [entry.content, entry.title, entry.location]
+    const field = fields.find(value => value?.toLowerCase().includes(needle))
+    if (!field) return []
+    const start = field.toLowerCase().indexOf(needle)
+    return [{ entry, snippet: field.slice(Math.max(0, start - 30), start + needle.length + 60) }]
+  })
+})
+function currentSource(candidate) {
+  return doc.value.entries.find(entry => entry.id === candidate.source_id)
+}
 const busy = ref(false)
 const notice = ref('')
 const visible = computed(() => documents.value.filter(d => !category.value || d.categories.includes(category.value)))
@@ -39,6 +54,8 @@ async function refresh() {
   documents.value = (await http.get('/portfolios')).data
 }
 function load(value) {
+  value.candidates ??= []
+  query.value = ''
   doc.value = value
   baseline.value = JSON.stringify(value)
   sourceId.value = value.entries[0]?.id || ''
@@ -53,7 +70,19 @@ function open(id) {
   if (canLeave()) run(async () => load((await http.get('/portfolios/' + id)).data))
 }
 function documentScroll(id) {
-  document.getElementById(id)?.scrollIntoView({ block: 'center' })
+  const panel = document.getElementById(id)
+  if (panel) {
+    panel.open = true
+    panel.scrollIntoView({ block: 'center' })
+  }
+}
+function revealInvalid(event) {
+  const panel = event.target.closest('details')
+  if (panel) panel.open = true
+}
+function selectForDraft(id) {
+  sourceId.value = id
+  document.getElementById('draft-workspace')?.scrollIntoView({ block: 'start' })
 }
 function discardNewEntry(id) {
   doc.value.entries = doc.value.entries.filter(entry => entry.id !== id)
@@ -78,10 +107,9 @@ async function generate(purpose) {
   const {data} = await http.post('/portfolios/' + doc.value.id + '/draft', {
     revision: doc.value.revision, purpose, source_id: sourceId.value
   }, { timeout: 240000 })
-  const label = document.getElementById(data.source_id)?.querySelector('legend')?.textContent || '来源'
-  const citation = label + '《' + data.source_title + '》'
-  doc.value.draft = [doc.value.draft, data.text + '\n来源：' + citation].filter(Boolean).join('\n\n')
-  notice.value = '已追加候选表述，请对照原文核实后保存'
+  doc.value.candidates.push(data)
+  notice.value = '候选已生成，核实后保存档案'
+
 }
 </script>
 
@@ -107,24 +135,49 @@ async function generate(purpose) {
       :title="documents.length ? '这个分类下还没有经历' : '还没有经历档案'"
       :hint="documents.length ? '可以切换到其他分类查看。' : '点「新建经历」，从一个项目或一场比赛开始。'" />
     <p role="status" aria-live="polite">{{ busy ? '处理中…' : notice }}</p>
-    <form v-if="doc" @submit.prevent="run(save)">
+    <form v-if="doc" @submit.prevent="run(save)" @invalid.capture="revealInvalid">
       <fieldset :disabled="busy" class="editor card-enter">
         <label class="title-field">经历名称<input v-model.trim="doc.title" required maxlength="200" placeholder="例如：智能车竞赛"></label>
         <div class="categories"><label v-for="(name,key) in labels" :key="key"><input v-model="doc.categories" type="checkbox" :value="key">{{ name }}</label></div>
         <label>经历概况<textarea v-model="doc.overview" rows="3" maxlength="10000" placeholder="时间、团队、个人分工与成果"></textarea></label>
-        <fieldset v-for="(entry,i) in doc.entries" :id="entry.id" :key="entry.id">
-          <legend>{{ entry.kind === 'note' ? '笔记' : '材料' }} {{ i + 1 }}</legend>
+        <h2 class="group-title">笔记与材料</h2>
+        <label v-if="doc.entries.length">档案内查找<input v-model="query" type="search" @keydown.enter.prevent placeholder="输入关键词，例如：网关"></label>
+        <div v-if="query.trim()" class="results">
+          <button v-for="hit in matches" :key="hit.entry.id" type="button" @click="documentScroll(hit.entry.id)">
+            <strong>{{ hit.entry.kind === 'note' ? '笔记' : '材料' }} · {{ hit.entry.title }}</strong>
+            <span>{{ hit.snippet }}</span>
+          </button>
+          <p v-if="!matches.length">这份档案里没有匹配的来源。</p>
+        </div>
+        <details v-for="entry in doc.entries" :id="entry.id" :key="entry.id" :open="!savedEntryIds.has(entry.id)">
+          <summary>{{ entry.kind === 'note' ? '笔记' : '材料' }} · {{ entry.title || '填写标题' }}</summary>
           <button v-if="!savedEntryIds.has(entry.id)" type="button" @click="discardNewEntry(entry.id)">移除未保存条目</button>
           <label>标题<input v-model.trim="entry.title" required maxlength="200"></label>
           <label v-if="entry.kind === 'material'">文件路径或网址<input v-model="entry.location" maxlength="2048" placeholder="源码目录、报告路径或仓库地址"></label>
           <label>{{ entry.kind === 'note' ? '正文' : '材料说明' }}<textarea v-model.trim="entry.content" required maxlength="100000" :rows="entry.kind === 'note' ? 9 : 3"></textarea></label>
-        </fieldset>
+          <button type="button" @click="selectForDraft(entry.id)">用这条记录整理草稿</button>
+        </details>
         <div class="actions"><button type="button" @click="add('note')">添加长笔记</button><button type="button" @click="add('material')">添加材料</button></div>
-        <section v-if="doc.entries.length"><h2>经验与简历草稿</h2>
+        <section v-if="doc.entries.length || doc.candidates.length || doc.draft" id="draft-workspace"><h2>经验与简历草稿</h2>
+          <template v-if="doc.entries.length">
           <label>生成依据（取正文前 8000 字）<el-select v-model="sourceId" aria-label="生成依据" :disabled="busy"><el-option v-for="(e,i) in doc.entries" :key="e.id" :value="e.id" :label="(i + 1) + ' · ' + (e.title || '待填写标题')" /></el-select></label>
           <a v-if="sourceId" :href="'#' + sourceId" @click.prevent="documentScroll(sourceId)">查看所选原文</a>
           <div class="actions"><button v-for="(name,key) in {resume:'整理简历表述',review:'归纳可复用经验'}" :key="key" type="button" @click="$event.target.form.reportValidity() && run(() => generate(key))">{{ name }}</button></div>
-          <label>可编辑草稿<textarea v-model="doc.draft" rows="7" maxlength="30000"></textarea></label>
+          </template>
+          <article v-for="(candidate,i) in doc.candidates" :key="i">
+            <label>{{ candidate.purpose === 'resume' ? '简历表述' : '经验归纳' }} {{ i + 1 }}
+              <textarea v-model="candidate.text" rows="4" maxlength="30000"></textarea>
+            </label>
+            <details><summary>生成依据 · {{ candidate.source_title }} · 版本 {{ candidate.revision }}</summary>
+              <blockquote>{{ candidate.excerpt }}</blockquote>
+              <p v-if="!currentSource(candidate)">原条目已移除，以上为生成时的记录。</p>
+              <template v-else>
+                <p v-if="currentSource(candidate).content.slice(0, 8000) !== candidate.excerpt">来源正文已更新，可对照生成时片段。</p>
+                <button type="button" @click="documentScroll(candidate.source_id)">查看当前原文 · {{ currentSource(candidate).title }}</button>
+              </template>
+            </details>
+          </article>
+          <details :open="Boolean(doc.draft)"><summary>手写草稿</summary><label>自由文本<textarea v-model="doc.draft" rows="7" maxlength="30000"></textarea></label></details>
         </section>
         <button class="primary" type="submit">保存档案</button>
       </fieldset>
@@ -161,8 +214,13 @@ textarea { resize:vertical; line-height:1.8; }
 .categories, .actions { display:flex; flex-wrap:wrap; gap:10px; }
 .categories label { display:inline-flex; align-items:center; margin:6px 0; }
 .categories input { accent-color:var(--primary); }
-.editor fieldset { min-width:0; padding:12px 16px; margin:16px 0; border:1px solid var(--line); border-radius:var(--radius-md); }
+.editor details { min-width:0; padding:12px 16px; margin:16px 0; border:1px solid var(--line); border-radius:var(--radius-md); }
 legend, section h2 { font-family:var(--font-display); color:var(--ink); }
 section h2 { font-size:19px; }
 .actions { margin:16px 0; }
+summary { cursor:pointer; color:var(--ink); font-weight:600; }
+.results { display:grid; gap:6px; }
+.results button { text-align:left; display:grid; }
+.results span, blockquote { overflow-wrap:anywhere; color:var(--ink-2); }
+blockquote { white-space:pre-wrap; max-height:14rem; overflow:auto; margin:10px 0; }
 </style>

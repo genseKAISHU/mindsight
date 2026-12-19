@@ -27,3 +27,24 @@ def test_minimal_portfolio_and_validation(client):
     assert client.post("/api/portfolios", json={"title": "  "}).status_code == 422
     assert client.post("/api/portfolios", json={"title": "课程设计"}).json()["entries"] == []
 
+
+def test_evidence_survives_rename_and_legacy_save(client):
+    entry = {"id": str(uuid4()), "kind": "note", "title": "联调记录", "content": "首轮仍有四项待复测"}
+    doc = client.post("/api/portfolios", json={"title": "竞赛", "entries": [entry]}).json()
+    url = f"/api/portfolios/{doc['id']}"
+    candidate = client.post(url + "/draft", json={
+        "source_id": entry["id"], "purpose": "review", "revision": doc["revision"]
+    }).json()
+    assert candidate["excerpt"] == entry["content"]
+    doc["candidates"] = [candidate]
+    doc["entries"][0].update(title="测试记录", content="已完成复测")
+    updated = client.put(url, json=doc).json()
+    updated.pop("candidates")
+    updated["draft"] = "旧版自由文本"
+    saved = client.put(url, json=updated).json()
+    assert saved["candidates"] == [candidate]
+    assert saved["entries"][0]["id"] == candidate["source_id"]
+    other = client.post("/api/portfolios", json={"title": "课程实验"}).json()
+    assert client.post(f"/api/portfolios/{other['id']}/draft", json={
+        "source_id": entry["id"], "purpose": "resume", "revision": other["revision"]
+    }).status_code == 404

@@ -90,3 +90,5 @@ FastAPI 后端（routers → services → models）
 首页 / 展示按最近编辑排序的经历，原速记页移至 /today。portfolio 独立存储标题、多选分类（course、competition、project、research、other）、概况、带 UUID 的长笔记或材料、已保存的草稿和版本号。材料保存位置与说明。旧 card 接口和数据保留。
 
 GET /api/portfolios 返回目录，POST 创建；GET /api/portfolios/{id} 返回详情，PUT 携带 revision 原子保存，版本冲突返回 409。POST /api/portfolios/{id}/draft 接受 revision、source_id、purpose（review 或 resume），取指定来源正文前 8000 字生成候选表述。返回文本和来源，由用户核实并保存。
+
+M10 在 portfolio 增加可空 JSON 列 candidates。每条候选表述保存可编辑文本、用途、来源条目 UUID、生成时标题、正文快照（最多 8000 字）和档案版本。档案 ID 由所属记录确定。旧客户端未提交 candidates 时保留已有候选。旧 draft 为独立自由文本。档案内查找使用当前已载入条目的标题、内容和位置，无额外 API 请求。
