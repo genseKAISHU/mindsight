@@ -13,9 +13,9 @@ export function folderCandidates(files) {
   })
 }
 
-export async function searchFolder(files, query, signal) {
+export async function searchFolder(files, query, signal, { bodyOnly = false, previewStart = false } = {}) {
   const terms = [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))]
-  const pathScore = file => terms.filter(term => file.webkitRelativePath.toLowerCase().includes(term)).length
+  const pathScore = file => bodyOnly ? 0 : terms.filter(term => file.webkitRelativePath.toLowerCase().includes(term)).length
   const ordered = files.map(file => ({ file, score: pathScore(file) }))
     .sort((a, b) => b.score - a.score || a.file.webkitRelativePath.localeCompare(b.file.webkitRelativePath))
   const hits = []
@@ -43,7 +43,7 @@ export async function searchFolder(files, query, signal) {
     }
     scanned++
     let best = -1, lineScore = 0
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; !previewStart && i < lines.length; i++) {
       const line = lines[i].toLowerCase()
       const count = terms.filter(term => line.includes(term)).length
       if (count > lineScore) {
@@ -52,7 +52,7 @@ export async function searchFolder(files, query, signal) {
         if (count === terms.length) break
       }
     }
-    if (!score && !lineScore) continue
+    if (!score && !lineScore && !previewStart) continue
     let start = Math.max(0, best - 2)
     const end = Math.min(lines.length, Math.max(0, best) + 10)
     let excerpt = lines.slice(start, end).join('\n')

@@ -9,7 +9,7 @@ import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoteCard from '../components/NoteCard.vue'
-import { askQuestion, listConversations, getConversation, streamAnswer } from '../api/chat'
+import { askQuestion, listConversations, getConversation, keepPersonalNote, streamAnswer } from '../api/chat'
 import { getCard } from '../api/cards'
 import { renderMarkdown } from '../utils/md'
 import { relativeTime } from '../utils/time'
@@ -20,7 +20,7 @@ const evidence = ref(null)
 const conversations = ref([])
 const activeId = ref(null)
 const messages = ref([])
-const input = ref('')
+const input = ref(archiveId.value ? window.history.state?.folderQuestion || '' : '')
 const sending = ref(false)
 const streaming = ref(false)
 const streamText = ref('')
@@ -35,6 +35,18 @@ let streamAbort = null
 const suggestions = ['我最近的心情怎么样?', '关于 RAG 我记过什么?', '帮我回顾这周的工作', '我最常焦虑的是什么?']
 
 const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) || null)
+const noteStatus = ref({})
+async function keepNote(messageId) {
+  if (noteStatus.value[messageId]) return
+  noteStatus.value[messageId] = '保存中…'
+  try {
+    await keepPersonalNote(activeId.value, messageId)
+    noteStatus.value[messageId] = '已收入经历笔记'
+  } catch (error) {
+    delete noteStatus.value[messageId]
+    ElMessage.error(error.message)
+  }
+}
 
 async function loadConversations() {
   try {
@@ -228,6 +240,8 @@ onMounted(async () => {
         <template v-for="m in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
+            <button v-if="activeConv?.portfolio_id && m.id > 0" class="cite-toggle" :disabled="!!noteStatus[m.id]"
+              @click="keepNote(m.id)">{{ noteStatus[m.id] || '把这句收入经历笔记' }}</button>
           </div>
           <div v-else class="row ai">
             <div class="ai-head"><span class="ai-mark">心</span><span class="ai-name">心知</span></div>

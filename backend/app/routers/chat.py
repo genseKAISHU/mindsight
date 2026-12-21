@@ -1,12 +1,15 @@
 """RAG 问答路由：发起提问、SSE 流式回答、会话列表 / 详情、重建索引。"""
 
+from uuid import NAMESPACE_URL, uuid5
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Conversation, Message
+from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
     ChatAskOut,
@@ -94,3 +97,27 @@ def reindex(db: Session = Depends(get_db)):
     """全量重建向量索引（初始化 / 回填用，M3 主线接入卡片钩子前的手动入口）。"""
     indexed = rag_service.rebuild_index(db)
     return {"indexed": indexed}
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/note")
+def keep_personal_note(conversation_id: int, message_id: int, db: Session = Depends(get_db)):
+    """将本人明确选中的发言原样记入所属经历，重试保留同一条笔记。"""
+    conversation = _get_conversation(db, conversation_id)
+    message = db.get(Message, message_id)
+    if message is None or message.conversation_id != conversation_id:
+        raise HTTPException(404, "找不到这条发言")
+    if not conversation.portfolio_id or message.role != "user":
+        raise HTTPException(422, "只能从经历对话中保存本人发言")
+    doc = db.get(Portfolio, conversation.portfolio_id)
+    if doc is None:
+        raise HTTPException(404, "经历档案不存在")
+    source_id = str(uuid5(NAMESPACE_URL, f"mindsight:portfolio/{doc.id}/conversation/{conversation_id}/message/{message_id}"))
+    if not any(entry["id"] == source_id for entry in doc.entries):
+        entry = {"id": source_id, "kind": "note", "title": "本人补充 · " + message.content.strip()[:45],
+                 "location": "", "content": message.content}
+        result = db.execute(update(Portfolio).where(Portfolio.id == doc.id, Portfolio.revision == doc.revision)
+                            .values(entries=[*doc.entries, entry], revision=doc.revision + 1))
+        if not result.rowcount:
+            raise HTTPException(409, "档案刚刚更新，请再点一次保存")
+        db.commit()
+    return {"source_id": source_id}

@@ -15,6 +15,10 @@ export function getConversation(id) {
   return http.get(`/conversations/${id}`)
 }
 
+export function keepPersonalNote(conversationId, messageId) {
+  return http.post(`/conversations/${conversationId}/messages/${messageId}/note`)
+}
+
 /** 重建向量索引(种子数据/迁移后调用) */
 export function reindex() {
   return http.post('/chat/reindex')

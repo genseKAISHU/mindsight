@@ -3,10 +3,11 @@ import EmptyState from '../components/EmptyState.vue'
 import FolderEvidence from '../components/FolderEvidence.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import http from '../api/http'
 
 const labels = { course: '课程', competition: '竞赛', project: '项目', research: '科研', other: '其他' }
+const router = useRouter()
 const documents = ref([])
 const doc = ref(null)
 const baseline = ref('')
@@ -112,6 +113,13 @@ async function generate(purpose) {
   notice.value = '候选已生成，核实后保存档案'
 
 }
+async function discuss(question) {
+  if (busy.value) return
+  if (dirty.value) await run(save)
+  if (dirty.value) return
+  await router.push({ path: '/chat', query: { portfolio: doc.value.id, title: doc.value.title },
+    state: { folderQuestion: question } })
+}
 </script>
 
 <template>
@@ -143,7 +151,8 @@ async function generate(purpose) {
         <label>经历概况<textarea v-model="doc.overview" rows="3" maxlength="10000" placeholder="时间、团队、个人分工与成果"></textarea></label>
         <router-link v-if="doc.id" :to="{path:'/chat', query:{portfolio:doc.id, title:doc.title}}">和这份经历对话 →</router-link>
         <h2 class="group-title">笔记与材料</h2>
-        <FolderEvidence :key="doc.id ?? baseline" :entries="doc.entries" @add="doc.entries.push($event); sourceId = $event.id" />
+        <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :entries="doc.entries"
+          @add="doc.entries.push($event); sourceId = $event.id" @discuss="discuss" />
         <label v-if="doc.entries.length">档案内查找<input v-model="query" type="search" @keydown.enter.prevent placeholder="输入关键词，例如：网关"></label>
         <div v-if="query.trim()" class="results">
           <button v-for="hit in matches" :key="hit.entry.id" type="button" @click="documentScroll(hit.entry.id)">

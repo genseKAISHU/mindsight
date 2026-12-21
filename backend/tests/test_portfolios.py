@@ -1,6 +1,35 @@
 from uuid import uuid4
 
 
+def test_keep_personal_note_once_and_only_in_own_conversation(client):
+    doc = client.post("/api/portfolios", json={"title": "竞赛"}).json()
+    def ask(text):
+        return client.post("/api/chat", json={"portfolio_id": doc["id"], "question": text}).json()
+    turn = ask("我和队友一起调试传感器。")
+    other = ask("另一次讨论")
+    def address(cid):
+        return f"/api/conversations/{cid}/messages/{turn['message_id']}/note"
+    assert client.post(address(other["conversation_id"])).status_code == 404
+    for _ in range(2):
+        assert client.post(address(turn["conversation_id"])).status_code == 200
+    saved = client.get(f"/api/portfolios/{doc['id']}").json()
+    assert saved["revision"] == doc["revision"] + 1
+    assert [e["content"] for e in saved["entries"]] == ["我和队友一起调试传感器。"]
+
+
+def test_folder_plan_respects_numbered_catalog(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.routers import portfolios
+    doc = client.post("/api/portfolios", json={"title": "比赛"}).json()
+    files = [{"number": True}, {"number": 2}, {"number": 1, "keyword": "UART"}, {"number": 1}]
+    model = SimpleNamespace(chat_raw=lambda *a, **kw: {"tool_calls": [{"function": {
+        "name": "inspect_files", "arguments": {"files": files}}}]})
+    monkeypatch.setattr(portfolios, "get_llm", lambda: model)
+    response = client.post(f"/api/portfolios/{doc['id']}/inspect-folder",
+                           json={"paths": ["设备/main.c"], "question": "找串口"})
+    assert response.json() == {"files": [{"number": 1, "keyword": "UART"}]}
+
+
 def test_portfolio_workflow(client):
     source = {"id": str(uuid4()), "kind": "note", "title": "调试复盘", "content": "我负责设备联调。"}
     material = {"id": str(uuid4()), "kind": "material", "title": "源码", "content": "决赛版本", "location": "D:/robot"}

@@ -1,12 +1,16 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { folderCandidates, searchFolder } from '../utils/folderEvidence'
+import http from '../api/http'
 
-const props = defineProps({ entries: { type: Array, required: true } })
-const emit = defineEmits(['add'])
+const props = defineProps({ entries: { type: Array, required: true }, portfolioId: Number })
+const emit = defineEmits(['add', 'discuss'])
 const files = shallowRef([])
 const folder = ref('')
 const query = ref('')
+const question = ref('我在这段经历里具体做了什么？')
+const trace = ref([])
+const phase = ref('')
 const result = shallowRef(null)
 const working = ref(false)
 const error = ref('')
@@ -20,6 +24,8 @@ function resetSearch() {
   cancel()
   error.value = ''
   result.value = null
+  trace.value = []
+  phase.value = ''
 }
 function pick(event) {
   resetSearch()
@@ -43,6 +49,48 @@ async function search() {
     if (controller === task) working.value = false
   }
 }
+async function inspect() {
+  if (working.value || !question.value.trim()) return
+  resetSearch()
+  const task = new AbortController()
+  controller = task
+  working.value = true
+  try {
+    const names = files.value.filter(f => f.webkitRelativePath.length <= 2048)
+    // 模型目录优先保留项目说明、应用入口和较浅层文件，手动检索仍覆盖全部候选。
+    const priority = f => /^(readme\b|main\.|index\.|分工|总结|复盘)/i.test(f.name) ? 0 : 1
+    const catalog = names.sort((a, b) => priority(a) - priority(b)
+      || a.webkitRelativePath.split('/').length - b.webkitRelativePath.split('/').length
+      || a.webkitRelativePath.localeCompare(b.webkitRelativePath)).slice(0, 120)
+    phase.value = '正在按问题选择文件…'
+    const { data } = await http.post('/portfolios/' + props.portfolioId + '/inspect-folder', {
+      question: question.value.trim(), paths: catalog.map(f => f.webkitRelativePath)
+    }, { signal: task.signal, timeout: 180000 })
+    task.signal.throwIfAborted()
+    trace.value = [`已向模型提供 ${catalog.length} / ${files.value.length} 个候选路径`]
+    const hits = []
+    let unreadable = 0
+    for (const { number, keyword } of data.files) {
+      const file = catalog[number - 1]
+      phase.value = '正在本机读取 ' + file.name
+      let read = await searchFolder([file], keyword, task.signal, { bodyOnly: true, previewStart: !keyword })
+      let reason = keyword ? '检索 ' + keyword : '查看文件开头'
+      if (keyword && !read.total && !read.unreadable) {
+        read = await searchFolder([file], '', task.signal, { previewStart: true })
+        reason += '，未命中，查看开头'
+      }
+      unreadable += read.unreadable
+      hits.push(...read.hits)
+      trace.value.push(file.webkitRelativePath + ' · ' + (read.unreadable ? '无法读取' : reason))
+    }
+    task.signal.throwIfAborted()
+    result.value = { hits, total: hits.length, scanned: data.files.length - unreadable, unreadable, pending: 0 }
+  } catch (e) {
+    if (!task.signal.aborted) error.value = e.message
+  } finally {
+    if (controller === task) working.value = false
+  }
+}
 function add(hit) {
   emit('add', { id: crypto.randomUUID(), kind: 'material', title: hit.title,
     location: hit.location, content: hit.content })
@@ -57,6 +105,14 @@ onBeforeUnmount(cancel)
     <label>选择项目或比赛文件夹<input type="file" webkitdirectory multiple @change="pick"></label>
     <template v-if="folder">
       <p>{{ folder }} · {{ files.length }} 份可检索文件（单文件最多 1 MiB，跳过依赖与构建目录）</p>
+      <template v-if="portfolioId && files.length">
+        <label>想从这份经历里弄清什么？
+          <input v-model="question" type="text" maxlength="2000" @input="resetSearch" @keydown.enter.prevent="inspect">
+        </label>
+        <p>选材会把问题、已保存的经历概况、部分笔记和最多 120 个相对路径发给设置中的模型。文件正文在本机读取。</p>
+        <button type="button" :disabled="working || !question.trim()" @click="inspect">让 Agent 找材料</button>
+      </template>
+      <p v-else-if="files.length">保存经历后，可以让 Agent 按问题选材。</p>
       <label v-if="files.length">在文件路径和正文中查找
         <input v-model="query" type="search" placeholder="例如 Modbus 或某个函数名" @input="resetSearch" @keydown.enter.prevent="search">
       </label>
@@ -64,13 +120,14 @@ onBeforeUnmount(cancel)
       <button v-if="working" type="button" @click="cancel">停止查找</button>
     </template>
     <p role="status" aria-live="polite">
-      <template v-if="working">正在读取本地文件…</template>
+      <template v-if="working">{{ phase || '正在读取本地文件…' }}</template>
       <template v-else-if="result">已查 {{ result.scanned }} 份，匹配 {{ result.total }} 份。<span v-if="result.total > 20">显示前 20 份。</span>
         <span v-if="result.unreadable">{{ result.unreadable }} 份无法读取为文本。</span>
         <span v-if="result.pending">达到单次读取上限，还有 {{ result.pending }} 份未查。可改选更小的目录。</span>
       </template>
       {{ error }}
     </p>
+    <ul v-if="trace.length"><li v-for="item in trace" :key="item">{{ item }}</li></ul>
     <details v-for="hit in result?.hits" :key="hit.location">
       <summary>{{ hit.location }}</summary>
       <pre>{{ hit.content }}</pre>
@@ -78,6 +135,8 @@ onBeforeUnmount(cancel)
         {{ added.has(hit.location + '\n' + hit.content) ? '已在档案中' : '把这段加入材料' }}
       </button>
     </details>
+    <button v-if="trace.length && result?.hits.some(hit => added.has(hit.location + '\n' + hit.content))"
+      type="button" @click="$event.target.form.reportValidity() && emit('discuss', question.trim())">保存档案并带着问题进入对话</button>
   </details>
 </template>
 
