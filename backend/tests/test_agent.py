@@ -157,3 +157,35 @@ def test_archive_contribution_reads_note_and_material(client, db, monkeypatch):
     assert [c["source_id"] for c in saved["citations"]] == [e["id"] for e in entries]
     assert client.post("/api/chat", json={"conversation_id": cid, "portfolio_id": archive["id"] + 1,
                                           "question": "再问一次"}).status_code == 409
+
+
+@pytest.mark.parametrize("answer", ["没有引用", "引用不存在[2]", "混入无效引用[1][0]", "编号溢出[" + "9" * 5000 + "]"])
+def test_invalid_answer_references(answer):
+    from app.llm import LLMError
+    from app.services.portfolio_agent import validate_answer_references
+
+    with pytest.raises(LLMError):
+        validate_answer_references(answer, [{"title": "实际读取的材料"}])
+
+
+def test_source_selection_rejects_malformed_calls_and_foreign_indices():
+    from types import SimpleNamespace
+    from app.services.portfolio_agent import choose_sources
+
+    response = {"tool_calls": [None, {"function": None}, {"function": {
+        "name": "read_sources", "arguments": {"numbers": [True, 0, 2, 1, 1, "1"]}
+    }}]}
+    llm = SimpleNamespace(supports_tools=True, chat_raw=lambda *args, **kwargs: response)
+    selected, _ = choose_sources(llm, [{"编号": 1}], "本人分工", [])
+    assert selected == [1]
+
+
+def test_late_archive_answer_cannot_overwrite_new_turn(client):
+    from app.services.rag_service import _save_assistant_message
+    archive = client.post("/api/portfolios", json={"title": "课程"}).json()
+    first = client.post("/api/chat", json={"portfolio_id": archive["id"], "question": "第一问"}).json()
+    cid = first["conversation_id"]
+    second = client.post("/api/chat", json={"conversation_id": cid, "question": "第二问"}).json()
+    assert _save_assistant_message(cid, "晚到", [], question_id=first["message_id"]) is None
+    assert _save_assistant_message(cid, "有效", [], question_id=second["message_id"])
+    assert _save_assistant_message(cid, "重复", [], question_id=second["message_id"]) is None

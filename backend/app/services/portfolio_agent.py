@@ -1,6 +1,7 @@
 """经历对话：列出当前档案的来源，让模型挑选后再读取并回答。"""
 
 import json
+import re
 
 from app.database import SessionLocal
 from app.llm import LLMError, get_llm
@@ -20,8 +21,13 @@ def choose_sources(llm, catalog, question, history):
                 *history[-4:], {"role": "user", "content": json.dumps(catalog, ensure_ascii=False) + "\n" + question}]
     if getattr(llm, "supports_tools", False):
         response = llm.chat_raw(messages, tools=[READ])
-        for call in response.get("tool_calls") or []:
-            fn = call.get("function", {})
+        calls = response.get("tool_calls") if isinstance(response, dict) else None
+        if not isinstance(calls, list):
+            return [], "未选中来源"
+        for call in calls:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(fn, dict):
+                continue
             if fn.get("name") != "read_sources":
                 continue
             args = fn.get("arguments")
@@ -38,7 +44,15 @@ def choose_sources(llm, catalog, question, history):
     return [], "未选中来源"
 
 
-def stream_portfolio_answer(conversation_id, portfolio_id, history, question):
+def validate_answer_references(answer, citations):
+    """只核对编号是否属于本轮已读取来源，语义支持度另行评测。"""
+    numbers = re.findall(r"\[([0-9]+)\]", answer)
+    allowed = {str(i) for i in range(1, len(citations) + 1)}
+    if not numbers or not set(numbers).issubset(allowed):
+        raise LLMError("回答引用缺失或超出本轮读取范围，未保存为有效回答")
+
+
+def stream_portfolio_answer(conversation_id, portfolio_id, history, question, question_id):
     with SessionLocal() as db:
         doc = db.get(Portfolio, portfolio_id)
         if doc is None:
@@ -60,7 +74,8 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question):
                 subset = [dict(item, 编号=j) for j, (_, item) in enumerate(materials, 1)]
                 yield _sse_frame({"type": "tool", "name": "find_material", "summary": "按已查到的分工核对技术材料"})
                 extra, _ = choose_sources(llm, subset, "只选最贴合本人负责模块的一份技术材料。分工：" + context, [])
-                numbers.extend(materials[j - 1][0] for j in extra[:1])
+                if extra:
+                    numbers = numbers[:3] + [materials[extra[0] - 1][0]]
         for n in numbers:
             e = entries[n - 1]
             citations.append({"portfolio_id": portfolio_id, "source_id": e["id"], "title": e["title"],
@@ -75,11 +90,15 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question):
             answer = llm.chat_complete(messages).strip()
             if not answer:
                 raise LLMError("模型返回空答案")
+            validate_answer_references(answer, citations)
         else:
             answer = "本轮未取得可引用的材料。哪一条记录能说明你的分工？"
     except LLMError as exc:
         yield _sse_frame({"type": "error", "detail": f"档案模型调用失败：{exc}"})
         return
-    message_id = _save_assistant_message(conversation_id, answer, citations)
+    message_id = _save_assistant_message(conversation_id, answer, citations, question_id=question_id)
+    if message_id is None:
+        yield _sse_frame({"type": "error", "detail": "会话已更新，请重新打开查看最新回答"})
+        return
     yield _sse_frame({"type": "delta", "text": answer})
     yield _sse_frame({"type": "done", "citations": citations, "message_id": message_id})

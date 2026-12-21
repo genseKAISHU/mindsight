@@ -3,7 +3,7 @@
  * 对话页(/chat): 基于个人卡片的 RAG 问答。
  * 左侧会话列表,主区流式气泡 + 引用溯源。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
@@ -79,25 +79,31 @@ async function openConversation(id) {
   }
 }
 
-async function send(text) {
+async function send(text, resume = false) {
   const question = (text ?? input.value).trim()
-  if (!question || sending.value || streaming.value) return
-  input.value = ''
+  if ((!resume && !question) || sending.value || streaming.value) return
+  if (!resume) input.value = ''
+  const myAbort = new AbortController()
+  streamAbort = myAbort
   sending.value = true
   errorMsg.value = ''
-  messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null })
+  if (!resume) messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null })
   scrollToBottom()
   try {
-    const { data } = await askQuestion({ question, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
-    const convId = data.conversation_id
-    activeId.value = convId
+    let convId = activeId.value
+    if (!resume) {
+      const { data } = await askQuestion({ question, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      if (myAbort.signal.aborted) return
+      convId = data.conversation_id
+      activeId.value = convId
+      messages.value[messages.value.length - 1].id = data.message_id
+      loadConversations()
+    }
     sending.value = false
     streaming.value = true
     streamText.value = ''
     streamCitations.value = []
     streamTools.value = []
-    streamAbort = new AbortController()
-    const myAbort = streamAbort
     await streamAnswer(convId, {
       signal: myAbort.signal,
       onDelta(t) {
@@ -134,15 +140,14 @@ async function send(text) {
       }
     })
   } catch (e) {
+    if (myAbort.signal.aborted) return
     if (!/abort/i.test(e?.message || '')) {
       errorMsg.value = e.message
     }
     sending.value = false
     streaming.value = false
   } finally {
-    if (streamAbort && !streamAbort.signal.aborted) {
-      /* 保留 controller 供后续 abort */
-    }
+    if (streamAbort === myAbort) streamAbort = null
   }
 }
 
@@ -172,6 +177,7 @@ function toggleCite(id) {
   showCite.value[id] = !showCite.value[id]
 }
 
+onBeforeUnmount(abortStream)
 onMounted(async () => {
   await loadConversations()
   const requested = Number(route.query.conversation)
@@ -234,7 +240,7 @@ onMounted(async () => {
             <!-- 引用角标条 -->
             <div v-if="m.citations && m.citations.length" class="cite-bar">
               <button class="cite-toggle" @click="toggleCite(m.id)">
-                来源 {{ m.citations.length }} 条
+                {{ m.citations[0]?.source_id ? "本轮读取" : "检索来源" }} {{ m.citations.length }} 条
                 <AppIcon name="tag" :size="11" style="margin-left:4px" />
               </button>
               <transition name="expand">
@@ -271,6 +277,7 @@ onMounted(async () => {
           </div>
         </div>
 
+        <button v-if="activeConv?.portfolio_id && messages.at(-1)?.role === 'user' && messages.at(-1).id > 0 && !streaming && !sending" class="sug" @click="send(null, true)">继续回答上一问</button>
         <p v-if="errorMsg" class="stream-error">⚠ {{ errorMsg }}</p>
       </div>
 

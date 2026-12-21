@@ -268,7 +268,7 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
 
     if conversation.portfolio_id is not None:
         from app.services.portfolio_agent import stream_portfolio_answer
-        yield from stream_portfolio_answer(conversation_id, conversation.portfolio_id, history, question)
+        yield from stream_portfolio_answer(conversation_id, conversation.portfolio_id, history, question, messages[-1].id)
         return
 
     # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)

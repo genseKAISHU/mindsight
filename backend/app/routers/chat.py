@@ -66,7 +66,7 @@ def list_conversations(db: Session = Depends(get_db)):
     )
     return [
         ConversationOut(
-            id=c.id, title=_conversation_title(c), created_at=c.created_at
+            id=c.id, title=_conversation_title(c), portfolio_id=c.portfolio_id, created_at=c.created_at
         )
         for c in conversations
     ]
@@ -79,7 +79,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
     detail = ConversationDetailOut(
         conversation=ConversationOut(
             id=conversation.id,
-            title=_conversation_title(conversation),
+            title=_conversation_title(conversation), portfolio_id=conversation.portfolio_id,
             created_at=conversation.created_at,
         ),
         messages=[

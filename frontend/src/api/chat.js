@@ -26,6 +26,7 @@ export function reindex() {
  * @param {{onDelta, onTool, onDone, onError, signal}} handlers 逐帧回调与中断信号
  */
 export async function streamAnswer(conversationId, { onDelta, onDone, onError, signal }) {
+  let reader
   try {
     const resp = await fetch(`/api/chat/${conversationId}/stream`, {
       headers: { Accept: 'text/event-stream' },
@@ -34,12 +35,12 @@ export async function streamAnswer(conversationId, { onDelta, onDone, onError, s
     if (!resp.ok || !resp.body) {
       throw new Error(`连接失败(${resp.status})`)
     }
-    const reader = resp.body.getReader()
+    reader = resp.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) throw new Error('回答连接提前结束，请重新打开会话核对保存结果')
       buffer += decoder.decode(value, { stream: true })
       // SSE 帧以空行分隔;每帧是 JSON 文本(后端逐帧 yield,非标准 data: 前缀)
       let idx
@@ -51,15 +52,24 @@ export async function streamAnswer(conversationId, { onDelta, onDone, onError, s
         try {
           frame = JSON.parse(line)
         } catch {
-          continue
+          throw new Error('回答数据格式错误，请重新打开会话核对保存结果')
         }
         if (frame.type === 'delta' && onDelta) onDelta(frame.text || '')
         else if (frame.type === 'tool' && onTool) onTool(frame)
-        else if (frame.type === 'done' && onDone) onDone(frame)
-        else if (frame.type === 'error' && onError) onError(frame.detail || '未知错误')
+        else if (frame.type === 'done') {
+          if (!Number.isSafeInteger(frame.message_id) || frame.message_id < 1) throw new Error('回答缺少保存编号')
+          onDone?.(frame)
+          return
+        }
+        else if (frame.type === 'error') throw new Error(frame.detail || '未知错误')
       }
     }
   } catch (e) {
-    if (onError) onError(e.message || '连接中断')
+    if (!signal?.aborted) onError?.(e.message || '连接中断')
+  } finally {
+    if (reader) {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
   }
 }

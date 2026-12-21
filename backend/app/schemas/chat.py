@@ -37,6 +37,7 @@ class ConversationOut(BaseModel):
 
     id: int
     title: str
+    portfolio_id: int | None = None
     created_at: datetime
 
 

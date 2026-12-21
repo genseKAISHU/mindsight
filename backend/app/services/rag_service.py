@@ -127,7 +127,7 @@ def ask(db: Session, payload: ChatAskIn) -> tuple[int, int]:
         db.add(conversation)
         db.flush()  # 先拿到会话 id
     else:
-        conversation = db.get(Conversation, payload.conversation_id)
+        conversation = db.get(Conversation, payload.conversation_id, with_for_update=True)
         if conversation is None:
             raise HTTPException(status_code=404, detail="会话不存在")
 
@@ -148,10 +148,17 @@ def _sse_frame(obj: dict) -> str:
     return json.dumps(obj, ensure_ascii=False) + "\n\n"
 
 
-def _save_assistant_message(conversation_id: int, content: str, citations: list | None) -> int:
+def _save_assistant_message(conversation_id: int, content: str, citations: list | None,
+                            *, question_id: int | None = None) -> int | None:
     """用独立短会话落库 assistant 消息，返回消息 id。"""
     db = SessionLocal()
     try:
+        if question_id is not None:
+            db.get(Conversation, conversation_id, with_for_update=True)
+            latest = db.scalar(select(Message.id).where(Message.conversation_id == conversation_id)
+                               .order_by(Message.id.desc()).limit(1))
+            if latest != question_id:
+                return None
         message = Message(
             conversation_id=conversation_id,
             role="assistant",
