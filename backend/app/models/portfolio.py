@@ -10,6 +10,7 @@ from app.database import Base
 
 class Portfolio(Base):
     __tablename__ = "portfolio"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
 
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(200))
