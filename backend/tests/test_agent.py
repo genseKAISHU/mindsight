@@ -129,15 +129,19 @@ def test_summary_injection(client, db):
     s.close()
     assert "秋招" in got.summary
 
-def test_archive_contribution_reads_note_and_material(client, db, monkeypatch):
+@pytest.mark.parametrize("first_pick, extra_tool", [(1, "find_material"), (2, "find_note")])
+def test_archive_contribution_reads_note_and_material(client, db, monkeypatch, first_pick, extra_tool):
     from uuid import uuid4
     from app.services import portfolio_agent
 
     class Reader:
         supports_tools = True
+        calls = 0
 
         def chat_raw(self, messages, tools):
-            return {"tool_calls": [{"function": {"name": "read_sources", "arguments": {"numbers": [1]}}}]}
+            self.calls += 1
+            number = first_pick if self.calls == 1 else 1
+            return {"tool_calls": [{"function": {"name": "read_sources", "arguments": {"numbers": [number]}}}]}
 
         def chat_complete(self, messages):
             assert "我与同学共同调试" in messages[-1]["content"]
@@ -151,10 +155,10 @@ def test_archive_contribution_reads_note_and_material(client, db, monkeypatch):
     conv = client.post("/api/chat", json={"portfolio_id": archive["id"], "question": "我具体做了什么？"}).json()
     cid = conv["conversation_id"]
     result = client.get(f"/api/chat/{cid}/stream")
-    assert "find_material" in result.text
+    assert extra_tool in result.text
     db.rollback()  # SSE 独立会话提交后，结束测试客户端的旧读事务
     saved = client.get(f"/api/conversations/{cid}").json()["messages"][-1]
-    assert [c["source_id"] for c in saved["citations"]] == [e["id"] for e in entries]
+    assert [c["source_id"] for c in saved["citations"]] == [entries[first_pick - 1]["id"], entries[2 - first_pick]["id"]]
     assert client.post("/api/chat", json={"conversation_id": cid, "portfolio_id": archive["id"] + 1,
                                           "question": "再问一次"}).status_code == 409
 
@@ -178,6 +182,41 @@ def test_source_selection_rejects_malformed_calls_and_foreign_indices():
     llm = SimpleNamespace(supports_tools=True, chat_raw=lambda *args, **kwargs: response)
     selected, _ = choose_sources(llm, [{"编号": 1}], "本人分工", [])
     assert selected == [1]
+
+
+def test_named_file_keeps_excerpts_and_avoids_unrelated_namesakes():
+    from app.services.portfolio_agent import named_files
+
+    def source(path):
+        return {"kind": "material", "location": path}
+
+    same = [source("E:/竞赛/Core/main.c"), source("竞赛/Core/main.c")]
+    assert named_files(same, "请读main.c的串口代码") == [1, 2]
+    assert named_files(same, "查 domain.c 或 main.cpp") == []
+    assert named_files([*same, source("网关/main.c")], "读 main.c") == []
+
+
+def test_explicit_file_is_read_even_when_model_ignores_it(client, db, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from app.services import portfolio_agent
+
+    reader = SimpleNamespace(supports_tools=True,
+        chat_raw=lambda *args, **kwargs: {"tool_calls": [{"function": {
+            "name": "read_sources", "arguments": {"numbers": [1]}}}]},
+        chat_complete=lambda messages: "两人共同负责设备端[2]。")
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: reader)
+    entries = [
+        dict(id=str(uuid4()), kind="note", title="分工", content="两人共同负责设备端"),
+        dict(id=str(uuid4()), kind="material", title="串口", content="L157 HAL_UART_Transmit", location="竞赛/main.c")]
+    archive = client.post("/api/portfolios", json={"title": "比赛", "entries": entries}).json()
+    cid = client.post("/api/chat", json={"portfolio_id": archive["id"], "question": "请核对 main.c"}).json()["conversation_id"]
+    stream = client.get(f"/api/chat/{cid}/stream")
+    assert "提问点名" in stream.text
+    db.rollback()  # SSE 在独立会话保存，重新开始读取事务。
+    message = client.get(f"/api/conversations/{cid}").json()["messages"][-1]
+    assert "点名材料原文 [1]\nL157 HAL_UART_Transmit" in message["content"]
+    assert message["citations"][0]["source_id"] == entries[1]["id"]
 
 
 def test_late_archive_answer_cannot_overwrite_new_turn(client):

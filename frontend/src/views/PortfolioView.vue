@@ -1,5 +1,6 @@
 <script setup>
 import EmptyState from '../components/EmptyState.vue'
+import FolderEvidence from '../components/FolderEvidence.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
@@ -142,6 +143,7 @@ async function generate(purpose) {
         <label>经历概况<textarea v-model="doc.overview" rows="3" maxlength="10000" placeholder="时间、团队、个人分工与成果"></textarea></label>
         <router-link v-if="doc.id" :to="{path:'/chat', query:{portfolio:doc.id, title:doc.title}}">和这份经历对话 →</router-link>
         <h2 class="group-title">笔记与材料</h2>
+        <FolderEvidence :key="doc.id ?? baseline" :entries="doc.entries" @add="doc.entries.push($event); sourceId = $event.id" />
         <label v-if="doc.entries.length">档案内查找<input v-model="query" type="search" @keydown.enter.prevent placeholder="输入关键词，例如：网关"></label>
         <div v-if="query.trim()" class="results">
           <button v-for="hit in matches" :key="hit.entry.id" type="button" @click="documentScroll(hit.entry.id)">

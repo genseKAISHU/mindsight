@@ -52,6 +52,26 @@ def validate_answer_references(answer, citations):
         raise LLMError("回答引用缺失或超出本轮读取范围，未保存为有效回答")
 
 
+def named_files(entries, question):
+    """只识别提问中明确写出的唯一文件名，避免同名文件归错出处。"""
+    matches = {}
+    for number, entry in enumerate(entries, 1):
+        if entry["kind"] != "material":
+            continue
+        path = (entry.get("location") or "").replace("\\", "/").casefold()
+        filename = path.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[^/:?]+\.\w+", filename):
+            continue
+        if re.search(r"(?<![\w.])" + re.escape(filename) + r"(?![\w.])", question, re.I | re.ASCII):
+            matches.setdefault(filename, []).append((path, number))
+    selected = []
+    for items in matches.values():
+        shortest = min((path for path, _ in items), key=len)
+        if all(path == shortest or path.endswith("/" + shortest) for path, _ in items):
+            selected.extend(number for _, number in items)
+    return selected
+
+
 def stream_portfolio_answer(conversation_id, portfolio_id, history, question, question_id):
     with SessionLocal() as db:
         doc = db.get(Portfolio, portfolio_id)
@@ -65,34 +85,50 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
     try:
         llm = get_llm()
         numbers, method = choose_sources(llm, catalog, question, history) if catalog else ([], "无来源")
+        named = named_files(entries, question)
+        if len(named) > 4:
+            raise LLMError("单次最多核对四份材料，请分开提问")
+        numbers = list(dict.fromkeys([*named, *numbers]))[:4]
         # 分工口述能确认归属；贡献类问题还要独立核对工程材料。
         contribution = any(word in question for word in ("做了什么", "分工", "贡献", "负责", "简历"))
-        if contribution and numbers and all(entries[n - 1]["kind"] == "note" for n in numbers):
-            materials = [(i, item) for i, item in enumerate(catalog, 1) if item["类型"] == "material"]
-            if materials:
+        selected_kinds = {entries[n - 1]["kind"] for n in numbers}
+        if contribution and len(selected_kinds) == 1 and len(named) < 4:
+            missing = "material" if "note" in selected_kinds else "note"
+            remaining = [(i, item) for i, item in enumerate(catalog, 1) if item["类型"] == missing]
+            if remaining:
                 context = " ".join(entries[n - 1]["content"][:400] for n in numbers)
-                subset = [dict(item, 编号=j) for j, (_, item) in enumerate(materials, 1)]
-                yield _sse_frame({"type": "tool", "name": "find_material", "summary": "按已查到的分工核对技术材料"})
-                extra, _ = choose_sources(llm, subset, "只选最贴合本人负责模块的一份技术材料。分工：" + context, [])
+                subset = [dict(item, 编号=j) for j, (_, item) in enumerate(remaining, 1)]
+                if missing == "material":
+                    tool, purpose = "find_material", "按已查到的分工核对技术材料"
+                else:
+                    tool, purpose = "find_note", "查找记载本人和队友分工的笔记"
+                yield _sse_frame({"type": "tool", "name": tool, "summary": purpose})
+                extra, _ = choose_sources(llm, subset, f"{purpose}，只选最相关的一份。相关内容：{context}", [])
                 if extra:
-                    numbers = numbers[:3] + [materials[extra[0] - 1][0]]
+                    numbers = numbers[:3] + [remaining[extra[0] - 1][0]]
         if catalog and not numbers and getattr(llm, "supports_tools", False):
             raise LLMError("模型未返回有效的 read_sources 工具调用，请在设置中检查模型工具能力或重试")
         for n in numbers:
             e = entries[n - 1]
             citations.append({"portfolio_id": portfolio_id, "source_id": e["id"], "title": e["title"],
                               "revision": revision, "content": e["content"][:2400]})
-            yield _sse_frame({"type": "tool", "name": "read_sources", "summary": method + " · " + e["title"]})
+            origin = "提问点名" if n in named else method
+            yield _sse_frame({"type": "tool", "name": "read_sources", "summary": origin + " · " + e["title"]})
         if citations:
             evidence = "\n".join(f"[{i}] {c['title']}\n{c['content']}" for i, c in enumerate(citations, 1))
             messages = [{"role": "system", "content": "你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。"
                          "每项事实注明[编号]。分开说明本人、共同负责、队友工作。工程代码能证明模块存在，不能证明作者。"
-                         "不得将团队指标或未指名的调试成果归给用户。缺个人细节时只问一个具体问题。回答在250字内。"},
+                         "共同负责的事项只列在共同分工中。源码中的函数只用来说明工程行为。"
+                         "逐份回答用户点名的文件能说明什么，并注明对应编号。缺个人细节时只问一个具体问题。回答在250字内。"},
                         *history[-6:], {"role": "user", "content": f"档案：{title}\n资料：\n{evidence}\n问题：{question}"}]
             answer = llm.chat_complete(messages).strip()
             if not answer:
                 raise LLMError("模型返回空答案")
             validate_answer_references(answer, citations)
+            # 用户点名的文件必须能直接核对，即使模型遗漏了对它的说明。
+            for i, n in enumerate(numbers, 1):
+                if n in named and f"[{i}]" not in answer:
+                    answer += f"\n\n点名材料原文 [{i}]\n{citations[i - 1]['content']}"
         else:
             answer = "本轮未取得可引用的材料。哪一条记录能说明你的分工？"
     except LLMError as exc:
