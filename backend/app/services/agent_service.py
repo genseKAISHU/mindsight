@@ -290,7 +290,7 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
 
     # 阶段 4: 工具循环(provider 不支持则降级纯流式)
     llm = get_llm()
-    supports_tools = getattr(llm, "supports_tools", False)
+    supports_tools = getattr(llm, "supports_tool_roundtrip", False)
 
     if not supports_tools:
         # 降级: M3 纯流式回答

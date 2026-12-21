@@ -19,6 +19,7 @@ class LLMProvider(ABC):
 
     #: 是否支持工具调用(M6 Agent 探测用;子类按能力覆写)
     supports_tools: bool = False
+    supports_tool_roundtrip: bool = False  # 普通卡片工具循环所需的工具结果消息
 
     @abstractmethod
     def chat(self, messages: list[dict]) -> Iterator[str]:

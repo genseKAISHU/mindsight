@@ -1,0 +1,92 @@
+import json
+from threading import Thread
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
+
+import pytest
+
+from app import config, llm
+from app.services import settings_service
+
+
+@pytest.fixture
+def model_gateway():
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, self.headers.get("Authorization"), data))
+            if data.get("tools") and data["model"] != "text-only":
+                message = {"content": None, "tool_calls": [{
+                    "id": "call_sources", "type": "function",
+                    "function": {"name": "read_sources", "arguments": '{"numbers":[1]}'},
+                }]}
+            else:
+                message = {"content": "由我与队友共同负责设备联调[1]。"}
+            body = json.dumps({"choices": [{"message": message}]}).encode()
+            self.send_response(404 if self.path.endswith("/embeddings") else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize("model", ["test", "text-only"])
+def test_compatible_api_reads_and_persists_archive_sources(client, db, model_gateway, monkeypatch, model):
+    endpoint, requests = model_gateway
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setattr(llm, "_instances", {})
+    for name, value in {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": "synthetic", "OPENAI_MODEL": model}.items():
+        monkeypatch.setattr(config, name, value)
+
+    entry = {"id": str(uuid4()), "kind": "note", "title": "分工记录", "content": "本人和队友共同负责设备联调"}
+    archive = client.post("/api/portfolios", json={"title": "比赛", "entries": [entry]}).json()
+    cid = client.post("/api/chat", json={"portfolio_id": archive["id"], "question": "我做了什么？"}).json()["conversation_id"]
+
+    events = [json.loads(line) for line in client.get(f"/api/chat/{cid}/stream").text.splitlines() if line]
+    if model == "text-only":
+        assert events[-1]["type"] == "error"
+        assert len(requests) == 1
+        db.rollback()
+        assert [m["role"] for m in client.get(f"/api/conversations/{cid}").json()["messages"]] == ["user"]
+        return
+    assert events[-1]["type"] == "done"
+    assert events[-1]["citations"][0]["source_id"] == entry["id"]
+    assert len(requests) == 2
+    assert all(path == "/v1/chat/completions" and key == "Bearer synthetic" for path, key, _ in requests)
+    assert requests[0][2]["tools"][0]["function"]["name"] == "read_sources"
+    assert "tools" not in requests[1][2]
+    assert entry["content"] in requests[1][2]["messages"][-1]["content"]
+    db.rollback()
+    saved = client.get(f"/api/conversations/{cid}").json()["messages"][-1]
+    assert saved["id"] == events[-1]["message_id"]
+    assert saved["citations"] == events[-1]["citations"]
+
+
+@pytest.mark.parametrize("model, expected", [("test", True), ("text-only", False)])
+def test_compatible_probe_does_not_switch_live_model(client, model_gateway, monkeypatch, tmp_path, model, expected):
+    endpoint, requests = model_gateway
+    original = llm.get_llm()
+    env_path = tmp_path / ".env"
+    env_path.write_text("LLM_PROVIDER=mock\n", encoding="utf-8")
+    monkeypatch.setattr(settings_service, "ENV_PATH", env_path)
+    result = client.post("/api/settings/test", json={
+        "provider": "openai_compat", "openai_base_url": endpoint,
+        "openai_model": model, "openai_api_key": "temporary-key",
+    }).json()
+    assert [step["ok"] for step in result["steps"]] == [True, expected, False]
+    assert result["ok"] is expected
+    assert all(key == "Bearer temporary-key" for _, key, _ in requests)
+    assert llm.get_llm() is original
+    assert env_path.read_text(encoding="utf-8") == "LLM_PROVIDER=mock\n"

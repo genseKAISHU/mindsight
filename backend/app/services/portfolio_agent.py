@@ -76,6 +76,8 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                 extra, _ = choose_sources(llm, subset, "只选最贴合本人负责模块的一份技术材料。分工：" + context, [])
                 if extra:
                     numbers = numbers[:3] + [materials[extra[0] - 1][0]]
+        if catalog and not numbers and getattr(llm, "supports_tools", False):
+            raise LLMError("模型未返回有效的 read_sources 工具调用，请在设置中检查模型工具能力或重试")
         for n in numbers:
             e = entries[n - 1]
             citations.append({"portfolio_id": portfolio_id, "source_id": e["id"], "title": e["title"],

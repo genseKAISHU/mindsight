@@ -21,8 +21,10 @@ _PROVIDERS: dict[str, type[LLMProvider]] = {
 }
 
 
-def get_llm() -> LLMProvider:
+def get_llm(*, openai_probe: dict | None = None) -> LLMProvider:
     """按 config.get_llm_provider() 惰性返回当前 provider 的单例。"""
+    if openai_probe is not None:
+        return OpenAICompatProvider(**openai_probe, timeout=15.0)
     name = config.get_llm_provider()
     if name not in _PROVIDERS:
         raise LLMError(f"未知的 LLM_PROVIDER: {name}（可选: ollama / openai_compat / mock）")

@@ -21,30 +21,38 @@ EMBED_TIMEOUT = 60.0
 class OpenAICompatProvider(LLMProvider):
     """OpenAI 兼容协议实现（SSE 流式解析 delta.content）。"""
 
+    supports_tools = True
+
+    def __init__(self, *, base_url=None, api_key=None, model=None, timeout=CHAT_TIMEOUT):
+        self.base_url = config.OPENAI_BASE_URL if base_url is None else base_url
+        self.api_key = config.OPENAI_API_KEY if api_key is None else api_key
+        self.model = config.OPENAI_MODEL if model is None else model
+        self.timeout = timeout
+
     def _headers(self) -> dict[str, str]:
-        if not config.OPENAI_API_KEY:
+        if not self.api_key:
             raise LLMError("OPENAI_API_KEY 未配置，无法使用 openai_compat provider")
-        return {"Authorization": f"Bearer {config.OPENAI_API_KEY}"}
+        return {"Authorization": f"Bearer {self.api_key}"}
 
     def _chat_url(self) -> str:
-        if not config.OPENAI_BASE_URL:
+        if not self.base_url:
             raise LLMError("OPENAI_BASE_URL 未配置，无法使用 openai_compat provider")
-        return config.OPENAI_BASE_URL.rstrip("/") + "/chat/completions"
+        return self.base_url.rstrip("/") + "/chat/completions"
 
     def _embed_url(self) -> str:
-        if not config.OPENAI_BASE_URL:
+        if not self.base_url:
             raise LLMError("OPENAI_BASE_URL 未配置，无法使用 openai_compat provider")
-        return config.OPENAI_BASE_URL.rstrip("/") + "/embeddings"
+        return self.base_url.rstrip("/") + "/embeddings"
 
     # ---------- 对话 ----------
 
     def chat(self, messages: list[dict]) -> Iterator[str]:
         """流式对话：解析 SSE 行 `data: {...}`，yield choices[0].delta.content。"""
-        payload = {"model": config.OPENAI_MODEL, "messages": messages, "stream": True}
+        payload = {"model": self.model, "messages": messages, "stream": True}
         try:
             with httpx.stream(
                 "POST", self._chat_url(), json=payload,
-                headers=self._headers(), timeout=CHAT_TIMEOUT,
+                headers=self._headers(), timeout=self.timeout,
             ) as resp:
                 if resp.status_code != 200:
                     body = resp.read().decode("utf-8", errors="replace")[:300]
@@ -71,22 +79,30 @@ class OpenAICompatProvider(LLMProvider):
             raise LLMError(f"无法连接模型服务: {exc}") from exc
 
     def chat_complete(self, messages: list[dict]) -> str:
-        """非流式对话：stream:false，取 choices[0].message.content。"""
-        payload = {"model": config.OPENAI_MODEL, "messages": messages, "stream": False}
+        content = self.chat_raw(messages).get("content")
+        if not isinstance(content, str):
+            raise LLMError("模型服务未返回文本")
+        return content
+
+    def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """请求文本或档案工具选择。工具只由心知执行。"""
+        payload = {"model": self.model, "messages": messages, "stream": False}
+        if tools:
+            payload["tools"] = tools
         try:
-            resp = httpx.post(
-                self._chat_url(), json=payload,
-                headers=self._headers(), timeout=CHAT_TIMEOUT,
-            )
+            resp = httpx.post(self._chat_url(), json=payload, headers=self._headers(), timeout=self.timeout)
         except httpx.HTTPError as exc:
-            raise LLMError(f"无法连接模型服务: {exc}") from exc
+            raise LLMError("无法连接模型服务") from exc
         if resp.status_code != 200:
-            raise LLMError(f"模型服务返回 {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+            hint = "，请确认模型和网关支持 Chat Completions 工具调用" if tools and resp.status_code in (400, 422) else ""
+            raise LLMError(f"模型服务返回 HTTP {resp.status_code}{hint}")
         try:
-            return data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise LLMError(f"模型服务响应格式异常: {data}") from exc
+            message = resp.json()["choices"][0]["message"]
+            if not isinstance(message, dict):
+                raise TypeError
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise LLMError("模型服务响应格式异常") from exc
+        return message
 
     # ---------- 向量化 ----------
 
@@ -94,17 +110,20 @@ class OpenAICompatProvider(LLMProvider):
         """批量向量化：POST /v1/embeddings，按 index 排序保证与输入对齐。"""
         if not texts:
             return []
-        payload = {"model": config.OPENAI_MODEL, "input": list(texts)}
+        payload = {"model": self.model, "input": list(texts)}
         try:
             resp = httpx.post(
                 self._embed_url(), json=payload,
-                headers=self._headers(), timeout=EMBED_TIMEOUT,
+                headers=self._headers(), timeout=min(EMBED_TIMEOUT, self.timeout),
             )
         except httpx.HTTPError as exc:
             raise LLMError(f"无法连接模型服务: {exc}") from exc
         if resp.status_code != 200:
-            raise LLMError(f"向量化失败({resp.status_code}): {resp.text[:300]}")
-        data = resp.json().get("data")
-        if not data or len(data) != len(texts):
-            raise LLMError("向量化返回数量与输入不一致")
-        return [item["embedding"] for item in sorted(data, key=lambda d: d.get("index", 0))]
+            raise LLMError(f"向量化失败（HTTP {resp.status_code}）")
+        try:
+            data = resp.json()["data"]
+            if not isinstance(data, list) or len(data) != len(texts):
+                raise ValueError
+            return [item["embedding"] for item in sorted(data, key=lambda d: d.get("index", 0))]
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise LLMError("向量化响应格式或数量异常") from exc

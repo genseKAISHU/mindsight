@@ -152,6 +152,9 @@ def test_connectivity(payload: dict | None = None) -> dict:
 
     返回 {ok, steps: [{name, ok, ms, detail}]}。任何一步失败不中断后续探测。
     """
+    saved = read_settings()
+    if (payload or {}).get("provider", saved["provider"]) == "openai_compat":
+        return _test_compatible_model(payload or {}, saved)
     restore = apply_temporarily(payload) if payload else None
     steps: list[dict] = []
     try:
@@ -191,29 +194,55 @@ def test_connectivity(payload: dict | None = None) -> dict:
             probe("服务可达", _tags)
             probe("向量化", _embed)
             probe("生成", _chat)
-        elif cur["provider"] == "openai_compat":
-            obase = cur["openai_base_url"].rstrip("/")
-            key = os.environ.get("OPENAI_API_KEY", "")
-
-            def _models():
-                r = httpx.get(f"{obase}/models", headers={"Authorization": f"Bearer {key}"}, timeout=6)
-                r.raise_for_status()
-                return "接口应答正常"
-
-            def _embed():
-                from app.llm import embed_texts
-
-                vec = embed_texts(["连通性测试"])
-                return f"向量维度 {len(vec[0])}"
-
-            probe("接口可达", _models)
-            probe("向量化", _embed)
         else:
             steps.append({"name": "mock 模式", "ok": True, "ms": 0, "detail": "无需连通外部服务"})
 
         return {"ok": all(s["ok"] for s in steps), "steps": steps}
     finally:
         restore and restore()
+
+
+def _test_compatible_model(payload: dict, saved: dict) -> dict:
+    """用独立配置和合成材料测试，避免临时切换正在服务的模型。"""
+    from app.llm import LLMError, get_llm
+    from app.services.portfolio_agent import choose_sources
+
+    llm = get_llm(openai_probe={
+        "base_url": (payload.get("openai_base_url") or saved["openai_base_url"]).strip(),
+        "model": (payload.get("openai_model") or saved["openai_model"]).strip(),
+        "api_key": (payload.get("openai_api_key") or config.OPENAI_API_KEY or "").strip(),
+    })
+
+    def generation():
+        text = llm.chat_complete([{"role": "user", "content": "回复：在线"}]).strip()
+        if not text:
+            raise LLMError("模型返回空文本")
+        return "模型生成了文本"
+
+    def tools():
+        numbers, _ = choose_sources(
+            llm, [{"编号": 1, "标题": "测试资料", "摘要": "用于检查工具调用"}], "读取第 1 条测试资料", [],
+        )
+        if numbers != [1]:
+            raise LLMError("模型未返回有效的 read_sources 调用")
+        return "模型成功选择合成来源"
+
+    def embedding():
+        vectors = llm.embed_texts(["合成向量测试"])
+        return f"向量维度 {len(vectors[0])}"
+
+    steps = []
+    checks = (("生成", generation), ("档案选材工具", tools), ("卡片向量化（独立检查）", embedding))
+    for name, check in checks:
+        start = time.perf_counter()
+        try:
+            detail = check()
+            ok = True
+        except LLMError as exc:
+            detail = str(exc)
+            ok = False
+        steps.append({"name": name, "ok": ok, "ms": round((time.perf_counter() - start) * 1000), "detail": detail})
+    return {"ok": all(step["ok"] for step in steps[:2]), "steps": steps}
 
 
 # ---------- Markdown 导入导出 ----------

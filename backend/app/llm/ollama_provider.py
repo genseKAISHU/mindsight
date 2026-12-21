@@ -23,6 +23,7 @@ class OllamaProvider(LLMProvider):
     """
 
     supports_tools: bool = True
+    supports_tool_roundtrip: bool = True
 
     def _base_url(self) -> str:
         return config.OLLAMA_BASE_URL.rstrip("/")

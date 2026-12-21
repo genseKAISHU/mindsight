@@ -147,6 +147,7 @@ onMounted(load)
       </div>
 
       <div v-else-if="form.provider === 'openai_compat'" class="form-grid">
+        <p class="field wide f-hint">测试会向此地址发送合成样本。启用后，经历对话会将目录摘要和选中的资料片段发送给该服务。</p>
         <label class="field wide">
           <span class="f-label">接口地址</span>
           <input v-model="form.openai_base_url" class="f-input mono" placeholder="https://api.deepseek.com/v1" />
