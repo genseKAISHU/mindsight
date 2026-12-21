@@ -19,6 +19,7 @@ from app.routers import (
     experience,
     health,
     insights,
+    materials,
     portfolios,
     review,
     search,
@@ -56,6 +57,7 @@ app.include_router(insights.router)
 app.include_router(settings.router)
 app.include_router(experience.router)
 app.include_router(portfolios.router)
+app.include_router(materials.router)
 
 
 @app.get("/")

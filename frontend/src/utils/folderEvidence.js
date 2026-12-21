@@ -3,29 +3,68 @@ const formats = /\.(?:md|txt|rst|c|h|cpp|hpp|py|js|ts|ets|java|kt|vue|ino)$/i
 const ignoredDirs = new Set(['node_modules', 'build', 'dist', 'drivers', 'middlewares', 'vendor', 'venv', 'oh_modules', 'target', '__pycache__'])
 const maxFileBytes = 1024 * 1024
 const scanBudget = 32 * maxFileBytes
+export const documentFormat = name => name.match(/\.(pdf|docx|pptx)$/i)?.[1].toLowerCase()
+
+export const sourcePath = file => file.webkitRelativePath || file.name
 
 export function folderCandidates(files) {
   return Array.from(files).filter(file => {
-    const parts = file.webkitRelativePath.split('/')
-    return file.size > 0 && file.size <= maxFileBytes && formats.test(file.name)
+    const parts = sourcePath(file).split('/')
+    const office = documentFormat(file.name)
+    return file.size > 0 && file.size <= (office ? scanBudget : maxFileBytes)
+      && (office || formats.test(file.name)) && !file.name.startsWith('~$')
       && parts.every(part => !part.startsWith('.'))
       && parts.slice(1, -1).every(part => !ignoredDirs.has(part.toLowerCase()))
   })
 }
 
-export async function searchFolder(files, query, signal, { bodyOnly = false, previewStart = false } = {}) {
+async function readDocument(file, signal) {
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) {
+    throw new Error('请从本机地址打开网页以读取办公文档')
+  }
+  const res = await fetch('/api/materials/text?fmt=' + documentFormat(file.name), {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, signal
+  })
+  if (!res.ok) throw new Error((await res.json()).detail || '文档读取失败')
+  return (await res.json()).units
+}
+
+export async function searchFolder(files, query, signal, { bodyOnly = false, previewStart = false, previewDocumentOnMiss = false, loadDocument = readDocument } = {}) {
   const terms = [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))]
-  const pathScore = file => bodyOnly ? 0 : terms.filter(term => file.webkitRelativePath.toLowerCase().includes(term)).length
+  const pathScore = file => bodyOnly ? 0 : terms.filter(term => sourcePath(file).toLowerCase().includes(term)).length
   const ordered = files.map(file => ({ file, score: pathScore(file) }))
-    .sort((a, b) => b.score - a.score || a.file.webkitRelativePath.localeCompare(b.file.webkitRelativePath))
+    .sort((a, b) => b.score - a.score || sourcePath(a.file).localeCompare(sourcePath(b.file)))
   const hits = []
+  const errors = []
   let bytes = 0, scanned = 0, unreadable = 0
   for (const { file, score } of ordered) {
     signal.throwIfAborted()
-    if (bytes + file.size > scanBudget) break
+    if (bytes + file.size > scanBudget) continue
     bytes += file.size
     let lines
     try {
+      if (documentFormat(file.name)) {
+        const units = await loadDocument(file, signal)
+        signal.throwIfAborted()
+        const ranked = units.map(unit => {
+          const text = unit.text.toLowerCase()
+          const matches = terms.map(term => text.indexOf(term)).filter(i => i >= 0)
+          return { unit, count: matches.length, offset: matches.length ? Math.min(...matches) : 0 }
+        }).sort((a, b) => b.count - a.count)
+        const best = ranked[0]
+        if (best && (score || best.count || previewStart || previewDocumentOnMiss)) {
+          const location = sourcePath(file)
+          const prefix = location + ' · ' + best.unit.label + '\n'
+          const start = Math.max(0, best.offset - 120)
+          const end = start + Math.min(1600, 2396 - prefix.length)
+          if (location.length <= 2048) hits.push({ location, title: file.name.slice(0, 200),
+            previewedOnMiss: previewDocumentOnMiss && terms.length > 0 && !best.count,
+            score: score + best.count * 2, content: prefix + (start ? '…' : '') + best.unit.text.slice(start, end)
+              + (end < best.unit.text.length ? '…' : '') })
+        }
+        scanned++
+        continue
+      }
       const buffer = await file.arrayBuffer()
       signal.throwIfAborted()
       let text
@@ -36,9 +75,10 @@ export async function searchFolder(files, query, signal, { bodyOnly = false, pre
       }
       if (text.includes('\u0000')) throw new Error('二进制文件')
       lines = text.split(/\r\n|\r|\n/)
-    } catch {
+    } catch (error) {
       signal.throwIfAborted()
       unreadable++
+      errors.push(sourcePath(file) + ' · ' + (error.message || '读取失败'))
       continue
     }
     scanned++
@@ -57,7 +97,7 @@ export async function searchFolder(files, query, signal, { bodyOnly = false, pre
     const end = Math.min(lines.length, Math.max(0, best) + 10)
     let excerpt = lines.slice(start, end).join('\n')
     if (!excerpt.trim()) continue
-    const location = file.webkitRelativePath
+    const location = sourcePath(file)
     let rangeEnd = end
     if (best >= 0 && excerpt.length + location.length > 2350) {
       start = best
@@ -73,5 +113,5 @@ export async function searchFolder(files, query, signal, { bodyOnly = false, pre
       content: prefix + (excerpt.length + prefix.length > 2400 ? excerpt.slice(0, 2398 - prefix.length) + '…' : excerpt) })
   }
   hits.sort((a, b) => b.score - a.score)
-  return { hits: hits.slice(0, 20), total: hits.length, scanned, unreadable, pending: files.length - scanned - unreadable }
+  return { hits: hits.slice(0, 20), total: hits.length, scanned, unreadable, errors, pending: files.length - scanned - unreadable }
 }

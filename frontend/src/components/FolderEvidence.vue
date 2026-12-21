@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { folderCandidates, searchFolder } from '../utils/folderEvidence'
+import { documentFormat, folderCandidates, searchFolder, sourcePath } from '../utils/folderEvidence'
 import http from '../api/http'
 
 const props = defineProps({ entries: { type: Array, required: true }, portfolioId: Number })
@@ -30,7 +30,7 @@ function resetSearch() {
 function pick(event) {
   resetSearch()
   const selection = event.target.files
-  folder.value = selection[0]?.webkitRelativePath.split('/')[0] || ''
+  folder.value = selection[0]?.webkitRelativePath.split('/')[0] || (selection.length ? '已选文件' : '')
   files.value = folderCandidates(selection)
   event.target.value = ''
 }
@@ -56,15 +56,15 @@ async function inspect() {
   controller = task
   working.value = true
   try {
-    const names = files.value.filter(f => f.webkitRelativePath.length <= 2048)
+    const names = files.value.filter(f => sourcePath(f).length <= 2048)
     // 模型目录优先保留项目说明、应用入口和较浅层文件，手动检索仍覆盖全部候选。
-    const priority = f => /^(readme\b|main\.|index\.|分工|总结|复盘)/i.test(f.name) ? 0 : 1
+    const priority = f => documentFormat(f.name) || /^(readme\b|main\.|index\.|分工|总结|复盘)/i.test(f.name) ? 0 : 1
     const catalog = names.sort((a, b) => priority(a) - priority(b)
-      || a.webkitRelativePath.split('/').length - b.webkitRelativePath.split('/').length
-      || a.webkitRelativePath.localeCompare(b.webkitRelativePath)).slice(0, 120)
+      || sourcePath(a).split('/').length - sourcePath(b).split('/').length
+      || sourcePath(a).localeCompare(sourcePath(b))).slice(0, 120)
     phase.value = '正在按问题选择文件…'
     const { data } = await http.post('/portfolios/' + props.portfolioId + '/inspect-folder', {
-      question: question.value.trim(), paths: catalog.map(f => f.webkitRelativePath)
+      question: question.value.trim(), paths: catalog.map(sourcePath)
     }, { signal: task.signal, timeout: 180000 })
     task.signal.throwIfAborted()
     trace.value = [`已向模型提供 ${catalog.length} / ${files.value.length} 个候选路径`]
@@ -73,15 +73,16 @@ async function inspect() {
     for (const { number, keyword } of data.files) {
       const file = catalog[number - 1]
       phase.value = '正在本机读取 ' + file.name
-      let read = await searchFolder([file], keyword, task.signal, { bodyOnly: true, previewStart: !keyword })
+      let read = await searchFolder([file], keyword, task.signal, { bodyOnly: true, previewStart: !keyword, previewDocumentOnMiss: true })
       let reason = keyword ? '检索 ' + keyword : '查看文件开头'
+      if (read.hits[0]?.previewedOnMiss) reason += '，未命中，查看首段文字'
       if (keyword && !read.total && !read.unreadable) {
         read = await searchFolder([file], '', task.signal, { previewStart: true })
         reason += '，未命中，查看开头'
       }
       unreadable += read.unreadable
       hits.push(...read.hits)
-      trace.value.push(file.webkitRelativePath + ' · ' + (read.unreadable ? '无法读取' : reason))
+      trace.value.push(read.errors[0] || sourcePath(file) + ' · ' + reason)
     }
     task.signal.throwIfAborted()
     result.value = { hits, total: hits.length, scanned: data.files.length - unreadable, unreadable, pending: 0 }
@@ -101,10 +102,11 @@ onBeforeUnmount(cancel)
 <template>
   <details class="folder-evidence">
     <summary>从本地文件夹找材料</summary>
-    <p>在本机查找笔记和源码，支持 UTF-8 和 GB18030。选中的片段会加入当前草稿，保存档案后可供对话引用。</p>
+    <p>笔记和源码在浏览器中读取，PDF、Word（.docx）和 PowerPoint（.pptx）由本机服务提取文字。选中的片段可随档案保存。</p>
     <label>选择项目或比赛文件夹<input type="file" webkitdirectory multiple @change="pick"></label>
+    <label>或选择文档<input type="file" multiple accept=".pdf,.docx,.pptx" @change="pick"></label>
     <template v-if="folder">
-      <p>{{ folder }} · {{ files.length }} 份可检索文件（单文件最多 1 MiB，跳过依赖与构建目录）</p>
+      <p>{{ folder }} · {{ files.length }} 份可检索文件（文档最多 32 MiB，源码和笔记最多 1 MiB）</p>
       <template v-if="portfolioId && files.length">
         <label>想从这份经历里弄清什么？
           <input v-model="question" type="text" maxlength="2000" @input="resetSearch" @keydown.enter.prevent="inspect">
@@ -127,6 +129,9 @@ onBeforeUnmount(cancel)
       </template>
       {{ error }}
     </p>
+    <details v-if="result?.errors?.length"><summary>查看未读取的文件</summary>
+      <ul><li v-for="item in result.errors" :key="item">{{ item }}</li></ul>
+    </details>
     <ul v-if="trace.length"><li v-for="item in trace" :key="item">{{ item }}</li></ul>
     <details v-for="hit in result?.hits" :key="hit.location">
       <summary>{{ hit.location }}</summary>

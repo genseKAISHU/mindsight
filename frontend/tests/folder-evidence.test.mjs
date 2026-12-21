@@ -18,13 +18,21 @@ test('同名文件保留相对路径，中文旧编码材料可按正文找到�
 })
 
 test('隐藏目录、依赖与不支持格式不进入检索，读取失败可继续', async () => {
-  const paths = ['竞赛/.git/a.c', '竞赛/Drivers/main.c', '竞赛/a.pdf', '竞赛/main.c', '竞赛/log.txt']
+  const paths = ['竞赛/.git/a.c', '竞赛/Drivers/main.c', '竞赛/a.zip', '竞赛/main.c', '竞赛/log.txt']
   const files = folderCandidates(paths.map(path => file(path, '串口')))
   assert.equal(files.length, 2)
   files[0].arrayBuffer = async () => { throw new Error('文件已移动') }
   const r = await searchFolder(files, '串口', signal())
   assert.equal(r.unreadable, 1)
   assert.equal(r.total, 1)
+})
+
+test('文档命中后保存真实页码，单独选择的文件也能定位', async () => {
+  const doc = { name: '比赛.pdf', size: 3000000 }
+  const files = folderCandidates([doc])
+  const loadDocument = async () => [{ label: '第 1 页', text: '封面' }, { label: '第 7 页', text: '共同负责设备调试' }]
+  const found = await searchFolder(files, '调试', signal(), { loadDocument })
+  assert.equal(found.hits[0].content, '比赛.pdf · 第 7 页\n共同负责设备调试')
 })
 
 test('停止后不再返回旧查询，较长片段适合档案对话的实际引用长度', async () => {
