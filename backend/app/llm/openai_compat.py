@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -50,15 +51,25 @@ class OpenAICompatProvider(LLMProvider):
             raise LLMError("OPENAI_API_KEY 未配置，无法使用 openai_compat provider")
         return {"Authorization": f"Bearer {self.api_key}"}
 
-    def _chat_url(self) -> str:
+    def _base(self) -> str:
         if not self.base_url:
             raise LLMError("OPENAI_BASE_URL 未配置，无法使用 openai_compat provider")
-        return self.base_url.rstrip("/") + "/chat/completions"
+        try:
+            address = urlsplit(self.base_url)
+            if address.scheme not in ("http", "https") or not address.hostname or address.query or address.fragment:
+                raise ValueError
+            if address.username or address.password:
+                raise ValueError
+            address.port
+        except ValueError as exc:
+            raise LLMError("模型接口地址无效，请填写完整的 HTTP 或 HTTPS 地址") from exc
+        return self.base_url.rstrip("/")
+
+    def _chat_url(self) -> str:
+        return self._base() + "/chat/completions"
 
     def _embed_url(self) -> str:
-        if not self.base_url:
-            raise LLMError("OPENAI_BASE_URL 未配置，无法使用 openai_compat provider")
-        return self.base_url.rstrip("/") + "/embeddings"
+        return self._base() + "/embeddings"
 
     # ---------- 对话 ----------
 
@@ -96,7 +107,7 @@ class OpenAICompatProvider(LLMProvider):
                     raise LLMError("模型服务流式响应提前结束")
         except LLMError:
             raise
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise LLMError(f"无法连接模型服务: {exc}") from exc
 
     def chat_complete(self, messages: list[dict]) -> str:
@@ -112,7 +123,7 @@ class OpenAICompatProvider(LLMProvider):
             payload["tools"] = tools
         try:
             resp = httpx.post(self._chat_url(), json=payload, headers=self._headers(), timeout=self.timeout)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise LLMError("无法连接模型服务") from exc
         if resp.status_code != 200:
             hint = "，请确认模型和网关支持 Chat Completions 工具调用" if tools and resp.status_code in (400, 422) else ""
@@ -137,7 +148,7 @@ class OpenAICompatProvider(LLMProvider):
                 self._embed_url(), json=payload,
                 headers=self._headers(), timeout=min(EMBED_TIMEOUT, self.timeout),
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise LLMError(f"无法连接模型服务: {exc}") from exc
         if resp.status_code != 200:
             raise LLMError(f"向量化失败（HTTP {resp.status_code}）")

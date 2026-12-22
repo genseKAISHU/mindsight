@@ -31,7 +31,7 @@ const importText = ref('')
 const importing = ref(false)
 
 const PROVIDERS = [
-  { key: 'ollama', label: 'Ollama 本地', desc: '数据不出本机,零成本' },
+  { key: 'ollama', label: 'Ollama', desc: '使用配置的 Ollama 服务地址' },
   { key: 'openai_compat', label: 'OpenAI 兼容', desc: 'DeepSeek / Qwen / GLM 等云端接口' },
   { key: 'mock', label: 'Mock', desc: '无模型环境兜底,回声测试' }
 ]
@@ -153,7 +153,7 @@ onMounted(load)
       </div>
 
       <div v-else-if="form.provider === 'openai_compat'" class="form-grid">
-        <p class="field wide f-hint">测试会向此地址发送合成样本。启用后，经历对话会将目录摘要和选中的资料片段发送给该服务。</p>
+        <p class="field wide f-hint">测试会向该地址发送多次合成请求，服务商可能计费。启用后，对话内容、检索到的记录及工具结果可能发送到该服务。</p>
         <label class="field wide">
           <span class="f-label">接口地址</span>
           <input v-model="form.openai_base_url" class="f-input mono" placeholder="https://api.deepseek.com/v1" />
