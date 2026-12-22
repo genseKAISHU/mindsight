@@ -183,6 +183,12 @@ def draft(portfolio_id: int, payload: DraftRequest, db: Session = Depends(get_db
     if len(ids) > 1:
         rules += "直接写正文，不加标题。每段末尾用 [1] 这样的编号标注支持这一段的来源。可以仅引用确实相关的资料。只把有明确分工记录的工作写入简历句。技术片段如需说明，另起一段以“工程材料显示”开头；注释或不完整片段不能证明功能已经完成。"
     evidence = [{"编号": i, "标题": src.source_title, "原文": src.excerpt} for i, src in enumerate(sources, 1)]
+    materials = []
+    if len(ids) > 1 and payload.purpose == "resume":
+        materials = [item for item in evidence if entries[ids[item["编号"] - 1]]["kind"] == "material"]
+        evidence = [item for item in evidence if item not in materials]
+        if not evidence:
+            raise HTTPException(422, "请加选一条记录本人分工的笔记，项目材料可同时作为附件")
     messages = [{"role": "system", "content": task + rules},
                 {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
     db.commit()  # 生成期间归还数据库连接
@@ -193,10 +199,12 @@ def draft(portfolio_id: int, payload: DraftRequest, db: Session = Depends(get_db
     if not answer:
         raise HTTPException(502, "模型返回了空草稿")
     if len(sources) > 1:
-        allowed = {str(i) for i in range(1, len(sources) + 1)}
+        allowed = {str(item["编号"]) for item in evidence}
         for paragraph in re.split(r"\n\s*\n", answer):
             refs = set(re.findall(r"\[([0-9]+)\]", paragraph))
             if not refs or not refs <= allowed:
                 raise HTTPException(502, "草稿缺少段落依据或引用了未选材料，请重新生成")
+    if materials:
+        answer += "\n\n相关工程材料：" + "、".join(f"{item['标题']} [{item['编号']}]" for item in materials)
     return Candidate(**sources[0].model_dump(), text=answer, additional_sources=sources[1:],
                      revision=payload.revision, purpose=payload.purpose)

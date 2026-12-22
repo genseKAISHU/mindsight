@@ -88,9 +88,10 @@ def test_multi_source_draft_keeps_snapshot_order_and_rejects_bad_citation(client
     url = f"/api/portfolios/{doc['id']}"
     payload = dict(source_id=entries[0]["id"], additional_source_ids=[entries[1]["id"]],
                    revision=doc["revision"], purpose="resume")
-    answer = "共同调试[1]。工程中使用串口发送[2]。"
+    answer = "共同调试[1]。"
     monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=lambda _: answer))
     candidate = client.post(url + "/draft", json=payload).json()
+    assert "相关工程材料：串口发送 [2]" in candidate["text"]
     assert candidate["additional_sources"][0]["excerpt"] == "串口发送"
     doc["entries"][1]["content"] = "修改后的说明"
     doc["candidates"] = [candidate]
