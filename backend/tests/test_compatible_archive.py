@@ -52,6 +52,21 @@ def model_gateway():
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if data["model"] == "multi":
+                tool_results = [m for m in data["messages"] if m.get("role") == "tool"]
+                if len(tool_results) < 2:
+                    index = len(tool_results)
+                    name = "get_stats" if index == 0 else "unknown_tool"
+                    message = {"content": None, "tool_calls": [{"id": f"call_{index}", "type": "function",
+                               "function": {"name": name, "arguments": "{}"}}]}
+                else:
+                    message = {"content": "统计已读取，未知工具调用失败。"}
+                body = json.dumps({"choices": [{"message": message}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if any(m.get("role") == "tool" for m in data["messages"]) and data["model"] != "roundtrip":
                 message = {"content": "mindsight-probe-42"}
                 body = json.dumps({"choices": [{"message": message}]}).encode()
@@ -188,3 +203,25 @@ def test_compatible_agent_roundtrip_sends_tool_identity(client, db, model_gatewa
     history = client.get(f"/api/conversations/{cid}").json()["messages"]
     assert history[0]["tools"][0]["name"] == "get_stats"
     assert "卡片" in history[0]["tools"][0]["summary"]
+
+
+def test_compatible_agent_multiple_rounds_and_tool_failure(client, db, model_gateway, monkeypatch):
+    endpoint, requests = model_gateway
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setattr(llm, "_instances", {})
+    for name, value in {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": "synthetic",
+                        "OPENAI_MODEL": "multi"}.items():
+        monkeypatch.setattr(config, name, value)
+    cid = client.post("/api/chat", json={"question": "统计和未知工具"}).json()["conversation_id"]
+    frames = [json.loads(line) for line in client.get(f"/api/chat/{cid}/stream").text.splitlines() if line]
+    tools = [frame for frame in frames if frame["type"] == "tool"]
+    assert [frame["name"] for frame in tools] == ["get_stats", "unknown_tool"]
+    assert "执行失败" in tools[1]["summary"]
+    assert frames[-1]["type"] == "done"
+    calls = [payload for path, _, payload in requests if path.endswith("/chat/completions")]
+    final = [message for message in calls[-1]["messages"] if message["role"] == "tool"]
+    assert [message["tool_call_id"] for message in final] == ["call_0", "call_1"]
+    assert "未知工具" in final[1]["content"]
+    db.rollback()
+    history = client.get(f"/api/conversations/{cid}").json()["messages"]
+    assert "执行失败" in history[0]["tools"][1]["summary"]
