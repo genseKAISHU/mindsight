@@ -77,3 +77,26 @@ def test_evidence_survives_rename_and_legacy_save(client):
     assert client.post(f"/api/portfolios/{other['id']}/draft", json={
         "source_id": entry["id"], "purpose": "resume", "revision": other["revision"]
     }).status_code == 404
+
+def test_multi_source_draft_keeps_snapshot_order_and_rejects_bad_citation(client, monkeypatch):
+    from app.routers import portfolios
+    from types import SimpleNamespace
+
+    entries = [dict(id=str(uuid4()), kind=k, title=t, content=t) for k,t in
+               [("note", "两人共同调试"), ("material", "串口发送")]]
+    doc = client.post("/api/portfolios", json={"title":"参赛", "entries":entries}).json()
+    url = f"/api/portfolios/{doc['id']}"
+    payload = dict(source_id=entries[0]["id"], additional_source_ids=[entries[1]["id"]],
+                   revision=doc["revision"], purpose="resume")
+    answer = "共同调试[1]。工程中使用串口发送[2]。"
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=lambda _: answer))
+    candidate = client.post(url + "/draft", json=payload).json()
+    assert candidate["additional_sources"][0]["excerpt"] == "串口发送"
+    doc["entries"][1]["content"] = "修改后的说明"
+    doc["candidates"] = [candidate]
+    assert client.put(url, json=doc).json()["candidates"] == [candidate]
+    payload["revision"] += 1
+    answer = "共同调试[1]。\n\n未提供依据。"
+    assert client.post(url + "/draft", json=payload).status_code == 502
+    answer = "不存在的来源[3]。"
+    assert client.post(url + "/draft", json=payload).status_code == 502

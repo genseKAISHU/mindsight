@@ -1,6 +1,7 @@
 """经历档案的创建、带版本保存和基于指定来源的草稿。"""
 
 import json
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -26,12 +27,16 @@ class Entry(BaseModel):
     location: str = Field(default="", max_length=2048)
 
 
-class Candidate(BaseModel):
-    text: str = Field(max_length=30000)
-    purpose: Literal["resume", "review"]
+class SourceSnapshot(BaseModel):
     source_id: UUID
     source_title: str = Field(max_length=200)
     excerpt: str = Field(max_length=8000)
+
+
+class Candidate(SourceSnapshot):
+    text: str = Field(max_length=30000)
+    purpose: Literal["resume", "review"]
+    additional_sources: list[SourceSnapshot] = Field(default_factory=list, max_length=3)
     revision: int = Field(ge=1)
 
 
@@ -106,6 +111,7 @@ def save(portfolio_id: int, payload: Save, db: Session = Depends(get_db)):
 
 class DraftRequest(BaseModel):
     source_id: UUID
+    additional_source_ids: list[UUID] = Field(default_factory=list, max_length=3)
     revision: int
     purpose: Literal["resume", "review"]
 
@@ -162,16 +168,23 @@ def draft(portfolio_id: int, payload: DraftRequest, db: Session = Depends(get_db
     doc = find(db, portfolio_id)
     if doc.revision != payload.revision:
         raise HTTPException(409, "档案已更新，请重新打开后生成")
-    source = next((e for e in doc.entries if e["id"] == str(payload.source_id)), None)
-    if source is None:
+    ids = [str(uid) for uid in [payload.source_id, *payload.additional_source_ids]]
+    if len(ids) != len(set(ids)):
+        raise HTTPException(422, "请选用不同的来源")
+    entries = {entry["id"]: entry for entry in doc.entries}
+    if any(uid not in entries for uid in ids):
         raise HTTPException(404, "找不到选中的来源")
-    task = ("写一条简历候选表述。区分个人贡献与团队成绩。"
-            if payload.purpose == "resume" else "按情境、做法、结果归纳一条可复用经验。")
-    excerpt = source["content"][:8000]
-    messages = [
-        {"role": "system", "content": task + "仅使用所给原文，缺失的事实标为待补充。不要推测路径内的内容。"},
-        {"role": "user", "content": source["title"] + "\n" + excerpt},
-    ]
+    limit = 3000 if len(ids) > 1 else 8000
+    sources = [SourceSnapshot(source_id=uid, source_title=entries[uid]["title"],
+                              excerpt=entries[uid]["content"][:limit]) for uid in ids]
+    task = ("写一条可用于简历的表述。" if payload.purpose == "resume"
+            else "按情境、做法和结果整理可复用的经验。")
+    rules = "只用给定资料。分工记录决定个人归属，代码和团队报告仅说明工程行为和团队成果。缺少的个人细节标为待补充。"
+    if len(ids) > 1:
+        rules += "直接写正文，不加标题。每段末尾用 [1] 这样的编号标注支持这一段的来源。可以仅引用确实相关的资料。"
+    evidence = [{"编号": i, "标题": src.source_title, "原文": src.excerpt} for i, src in enumerate(sources, 1)]
+    messages = [{"role": "system", "content": task + rules},
+                {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
     db.commit()  # 生成期间归还数据库连接
     try:
         answer = get_llm().chat_complete(messages).strip()
@@ -179,6 +192,11 @@ def draft(portfolio_id: int, payload: DraftRequest, db: Session = Depends(get_db
         raise HTTPException(503, "模型服务暂不可用，请重试或手动整理草稿") from exc
     if not answer:
         raise HTTPException(502, "模型返回了空草稿")
-    return Candidate(text=answer, source_id=source["id"], source_title=source["title"],
-                     excerpt=excerpt, revision=payload.revision, purpose=payload.purpose)
-
+    if len(sources) > 1:
+        allowed = {str(i) for i in range(1, len(sources) + 1)}
+        for paragraph in re.split(r"\n\s*\n", answer):
+            refs = set(re.findall(r"\[([0-9]+)\]", paragraph))
+            if not refs or not refs <= allowed:
+                raise HTTPException(502, "草稿缺少段落依据或引用了未选材料，请重新生成")
+    return Candidate(**sources[0].model_dump(), text=answer, additional_sources=sources[1:],
+                     revision=payload.revision, purpose=payload.purpose)

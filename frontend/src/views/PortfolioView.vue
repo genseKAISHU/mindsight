@@ -12,7 +12,7 @@ const documents = ref([])
 const doc = ref(null)
 const baseline = ref('')
 const category = ref('')
-const sourceId = ref('')
+const sourceIds = ref([])
 const query = ref('')
 const matches = computed(() => {
   const needle = query.value.trim().toLowerCase()
@@ -60,7 +60,7 @@ function load(value) {
   query.value = ''
   doc.value = value
   baseline.value = JSON.stringify(value)
-  sourceId.value = value.entries[0]?.id || ''
+  sourceIds.value = value.entries.slice(0, 1).map(e => e.id)
 }
 function create() {
   if (canLeave()) {
@@ -83,31 +83,31 @@ function revealInvalid(event) {
   if (panel) panel.open = true
 }
 function selectForDraft(id) {
-  sourceId.value = id
+  sourceIds.value = [id]
   document.getElementById('draft-workspace')?.scrollIntoView({ block: 'start' })
 }
 function discardNewEntry(id) {
   doc.value.entries = doc.value.entries.filter(entry => entry.id !== id)
-  if (sourceId.value === id) sourceId.value = doc.value.entries[0]?.id || ''
+  sourceIds.value = sourceIds.value.filter(uid => uid !== id)
 }
 function add(kind) {
   const id = crypto.randomUUID()
   doc.value.entries.push({ id, kind, title: '', content: '', location: '' })
-  sourceId.value = id
+  sourceIds.value = [id]
 }
 async function save() {
   const d = doc.value
   const response = d.id ? await http.put('/portfolios/' + d.id, d) : await http.post('/portfolios', d)
-  const selected = sourceId.value
+  const selected = sourceIds.value
   load(response.data)
-  if (selected) sourceId.value = selected
+  sourceIds.value = selected
   await refresh()
   notice.value = '已保存'
 }
 async function generate(purpose) {
   if (!doc.value.id || dirty.value) await save()
   const {data} = await http.post('/portfolios/' + doc.value.id + '/draft', {
-    revision: doc.value.revision, purpose, source_id: sourceId.value
+    revision: doc.value.revision, purpose, source_id: sourceIds.value[0], additional_source_ids: sourceIds.value.slice(1)
   }, { timeout: 240000 })
   doc.value.candidates.push(data)
   notice.value = '候选已生成，核实后保存档案'
@@ -152,7 +152,7 @@ async function discuss(question) {
         <router-link v-if="doc.id" :to="{path:'/chat', query:{portfolio:doc.id, title:doc.title}}">和这份经历对话 →</router-link>
         <h2 class="group-title">笔记与材料</h2>
         <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :entries="doc.entries"
-          @add="doc.entries.push($event); sourceId = $event.id" @discuss="discuss" />
+          @add="doc.entries.push($event); sourceIds = [$event.id]" @discuss="discuss" />
         <label v-if="doc.entries.length">档案内查找<input v-model="query" type="search" @keydown.enter.prevent placeholder="输入关键词，例如：网关"></label>
         <div v-if="query.trim()" class="results">
           <button v-for="hit in matches" :key="hit.entry.id" type="button" @click="documentScroll(hit.entry.id)">
@@ -172,20 +172,25 @@ async function discuss(question) {
         <div class="actions"><button type="button" @click="add('note')">添加长笔记</button><button type="button" @click="add('material')">添加材料</button></div>
         <section v-if="doc.entries.length || doc.candidates.length || doc.draft" id="draft-workspace"><h2>经验与简历草稿</h2>
           <template v-if="doc.entries.length">
-          <label>生成依据（取正文前 8000 字）<el-select v-model="sourceId" aria-label="生成依据" :disabled="busy"><el-option v-for="(e,i) in doc.entries" :key="e.id" :value="e.id" :label="(i + 1) + ' · ' + (e.title || '待填写标题')" /></el-select></label>
-          <a v-if="sourceId" :href="'#' + sourceId" @click.prevent="documentScroll(sourceId)">查看所选原文</a>
-          <div class="actions"><button v-for="(name,key) in {resume:'整理简历表述',review:'归纳可复用经验'}" :key="key" type="button" @click="$event.target.form.reportValidity() && run(() => generate(key))">{{ name }}</button></div>
+          <label>生成依据（最多四份）
+            <el-select v-model="sourceIds" multiple :multiple-limit="4" aria-label="生成依据" placeholder="选择分工笔记、报告或源码片段">
+              <el-option v-for="e in doc.entries" :key="e.id" :value="e.id" :label="e.title || '待填写标题'" />
+            </el-select>
+          </label>
+          <div class="actions"><a v-for="(id,n) in sourceIds" :key="id" :href="'#' + id" @click.prevent="documentScroll(id)">[{{ n + 1 }}] {{ doc.entries.find(e => e.id === id)?.title }}</a></div>
+          <div class="actions"><button v-for="(name,key) in {resume:'整理简历表述',review:'归纳可复用经验'}" :key="key" type="button" :disabled="!sourceIds.length" @click="$event.target.form.reportValidity() && run(() => generate(key))">{{ name }}</button></div>
           </template>
           <article v-for="(candidate,i) in doc.candidates" :key="i">
             <label>{{ candidate.purpose === 'resume' ? '简历表述' : '经验归纳' }} {{ i + 1 }}
               <textarea v-model="candidate.text" rows="4" maxlength="30000"></textarea>
             </label>
-            <details><summary>生成依据 · {{ candidate.source_title }} · 版本 {{ candidate.revision }}</summary>
-              <blockquote>{{ candidate.excerpt }}</blockquote>
-              <p v-if="!currentSource(candidate)">原条目已移除，以上为生成时的记录。</p>
+            <details v-for="(source,n) in [candidate, ...(candidate.additional_sources || [])]" :key="source.source_id">
+              <summary>依据 [{{ n + 1 }}] · {{ source.source_title }} · 版本 {{ candidate.revision }}</summary>
+              <blockquote>{{ source.excerpt }}</blockquote>
+              <p v-if="!currentSource(source)">原条目已移除，以上为生成时的记录。</p>
               <template v-else>
-                <p v-if="currentSource(candidate).content.slice(0, 8000) !== candidate.excerpt">来源正文已更新，可对照生成时片段。</p>
-                <button type="button" @click="documentScroll(candidate.source_id)">查看当前原文 · {{ currentSource(candidate).title }}</button>
+                <p v-if="currentSource(source).content.slice(0, candidate.additional_sources?.length ? 3000 : 8000) !== source.excerpt">来源正文已更新，可对照生成时片段。</p>
+                <button type="button" @click="documentScroll(source.source_id)">查看当前原文 · {{ currentSource(source).title }}</button>
               </template>
             </details>
           </article>
