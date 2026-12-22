@@ -2,7 +2,7 @@
 /**
  * 设置页(/settings): 模型服务面板(CCswitch 式,先测后存)+ 数据导入导出。
  */
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { getSettings, saveSettings, testSettings, importMarkdown } from '../api/settings'
@@ -21,6 +21,11 @@ const apiKeySet = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const testResult = ref(null)
+let settingsVersion = 0
+watch(form, () => {
+  settingsVersion++
+  testResult.value = null
+}, { deep: true, flush: 'sync' })
 
 const importText = ref('')
 const importing = ref(false)
@@ -70,9 +75,10 @@ async function onSave() {
 async function onTest() {
   testing.value = true
   testResult.value = null
+  const version = settingsVersion
   try {
     const { data } = await testSettings(payload())
-    testResult.value = data
+    if (version === settingsVersion) testResult.value = data
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
