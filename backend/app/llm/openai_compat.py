@@ -69,24 +69,29 @@ class OpenAICompatProvider(LLMProvider):
                 headers=self._headers(), timeout=self.timeout,
             ) as resp:
                 if resp.status_code != 200:
-                    body = resp.read().decode("utf-8", errors="replace")[:300]
-                    raise LLMError(f"模型服务返回 {resp.status_code}: {body}")
+                    raise LLMError(f"模型服务返回 HTTP {resp.status_code}")
+                finished = False
                 for line in resp.iter_lines():
                     if not line or not line.startswith("data:"):
                         continue
                     data = line[len("data:"):].strip()
                     if data == "[DONE]":
+                        finished = True
                         break
                     try:
                         chunk = json.loads(data)
                     except json.JSONDecodeError as exc:
                         raise LLMError(f"SSE 响应解析失败: {exc}") from exc
+                    if not isinstance(chunk, dict):
+                        raise LLMError("模型服务流式响应格式异常")
                     if chunk.get("error"):
-                        raise LLMError(f"模型服务错误: {chunk['error']}")
+                        raise LLMError("模型服务报告流式生成错误")
                     # delta.content 可能为 None（首帧 role、末帧 finish_reason）
                     piece = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
                     if piece:
                         yield piece
+                if not finished:
+                    raise LLMError("模型服务流式响应提前结束")
         except LLMError:
             raise
         except httpx.HTTPError as exc:

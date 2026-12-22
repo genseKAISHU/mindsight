@@ -227,12 +227,18 @@ def _test_compatible_model(payload: dict, saved: dict) -> dict:
             raise LLMError("模型未返回有效的 read_sources 调用")
         return "模型成功选择合成来源"
 
+    def streaming():
+        pieces = list(llm.chat([{"role": "user", "content": "回复：在线"}]))
+        if not "".join(pieces).strip():
+            raise LLMError("模型流式返回空文本")
+        return "模型流式生成了文本"
+
     def embedding():
         vectors = llm.embed_texts(["合成向量测试"])
         return f"向量维度 {len(vectors[0])}"
 
     steps = []
-    checks = (("生成", generation), ("档案选材工具", tools), ("卡片向量化（独立检查）", embedding))
+    checks = (("生成", generation), ("档案选材工具", tools), ("流式生成", streaming), ("卡片向量化（独立检查）", embedding))
     for name, check in checks:
         start = time.perf_counter()
         try:
@@ -242,7 +248,7 @@ def _test_compatible_model(payload: dict, saved: dict) -> dict:
             detail = str(exc)
             ok = False
         steps.append({"name": name, "ok": ok, "ms": round((time.perf_counter() - start) * 1000), "detail": detail})
-    return {"ok": all(step["ok"] for step in steps[:2]), "steps": steps}
+    return {"ok": all(step["ok"] for step in steps[:3]), "steps": steps}
 
 
 # ---------- Markdown 导入导出 ----------

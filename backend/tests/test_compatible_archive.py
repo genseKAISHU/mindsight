@@ -28,6 +28,14 @@ def model_gateway():
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Authorization"), data))
+            if data.get("stream"):
+                body = b'data: {"choices":[{"delta":{"content":"online"}}]}\n\ndata: [DONE]\n\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if data.get("tools") and data["model"] != "text-only":
                 message = {"content": None, "tool_calls": [{
                     "id": "call_sources", "type": "function",
@@ -96,8 +104,28 @@ def test_compatible_probe_does_not_switch_live_model(client, model_gateway, monk
         "provider": "openai_compat", "openai_base_url": endpoint,
         "openai_model": model, "openai_api_key": "temporary-key",
     }).json()
-    assert [step["ok"] for step in result["steps"]] == [True, expected, False]
+    assert [step["ok"] for step in result["steps"]] == [True, expected, True, False]
     assert result["ok"] is expected
     assert all(key == "Bearer temporary-key" for _, key, _ in requests)
     assert llm.get_llm() is original
     assert env_path.read_text(encoding="utf-8") == "LLM_PROVIDER=mock\n"
+
+
+def test_compatible_stream_rejects_interruption(monkeypatch):
+    from app.llm import LLMError
+    from app.llm.openai_compat import OpenAICompatProvider
+    import httpx
+
+    class Response:
+        status_code = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def iter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"部分"}}]}'
+
+    monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: Response())
+    provider = OpenAICompatProvider(base_url="http://localhost/v1", api_key="test", model="test")
+    with pytest.raises(LLMError, match="提前结束"):
+        list(provider.chat([{"role": "user", "content": "hello"}]))
