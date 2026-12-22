@@ -66,28 +66,26 @@ class OllamaProvider(LLMProvider):
 
     def chat_complete(self, messages: list[dict]) -> str:
         """非流式对话：stream:false 一次拿全量回复。"""
-        url = f"{self._base_url()}/api/chat"
         payload = {"model": self._model(), "messages": messages, "stream": False}
-        try:
-            resp = httpx.post(url, json=payload, timeout=CHAT_TIMEOUT)
-        except httpx.HTTPError as exc:
-            raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
-        if resp.status_code != 200:
-            raise LLMError(f"Ollama 返回 {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
-        if "error" in data:
-            raise LLMError(f"Ollama 错误: {data['error']}")
-        return data.get("message", {}).get("content", "")
+        message = self._post_chat(payload)
+        content = message.get("content") or ""
+        if not content.strip() and message.get("thinking"):
+            # 推理模型偶尔耗尽预算而没有正文。只重试本地纯文本调用。
+            content = self._post_chat({**payload, "think": False}).get("content") or ""
+        return content
 
     def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """带工具的非流式对话(Ollama /api/chat stream:false)。
 
         返回原始 message dict:{"role","content","tool_calls"?};异常统一 LLMError。
         """
-        url = f"{self._base_url()}/api/chat"
         payload: dict = {"model": self._model(), "messages": messages, "stream": False}
         if tools:
             payload["tools"] = tools
+        return self._post_chat(payload)
+
+    def _post_chat(self, payload: dict) -> dict:
+        url = f"{self._base_url()}/api/chat"
         try:
             resp = httpx.post(url, json=payload, timeout=CHAT_TIMEOUT)
         except httpx.HTTPError as exc:

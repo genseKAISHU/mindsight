@@ -100,3 +100,15 @@ def test_multi_source_draft_keeps_snapshot_order_and_rejects_bad_citation(client
     assert client.post(url + "/draft", json=payload).status_code == 502
     answer = "不存在的来源[3]。"
     assert client.post(url + "/draft", json=payload).status_code == 502
+
+def test_ollama_retries_when_only_thinking_was_returned(monkeypatch):
+    from app.llm.ollama_provider import OllamaProvider
+
+    provider = OllamaProvider()
+    calls = []
+    def reply(payload):
+        calls.append(payload)
+        return {"content": "草稿正文"} if payload.get("think") is False else {"content": "", "thinking": "…"}
+    monkeypatch.setattr(provider, "_post_chat", reply)
+    assert provider.chat_complete([{"role": "user", "content": "整理草稿"}]) == "草稿正文"
+    assert len(calls) == 2 and calls[1]["think"] is False
