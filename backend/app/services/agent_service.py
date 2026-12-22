@@ -343,6 +343,8 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
                 break
             if not isinstance(tool_calls, list) or any(
                 not isinstance(call, dict) or not isinstance(call.get("function"), dict)
+                or not isinstance(call["function"].get("name"), str)
+                or not call["function"]["name"]
                 or (getattr(llm, "requires_tool_call_id", False)
                     and (not isinstance(call.get("id"), str) or not call["id"]))
                 for call in tool_calls

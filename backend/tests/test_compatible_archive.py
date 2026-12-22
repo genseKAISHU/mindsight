@@ -36,6 +36,14 @@ def model_gateway():
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if any(m.get("role") == "tool" for m in data["messages"]) and data["model"] != "roundtrip":
+                message = {"content": "mindsight-probe-42"}
+                body = json.dumps({"choices": [{"message": message}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if data["model"] == "roundtrip":
                 if any(m.get("role") == "tool" for m in data["messages"]):
                     message = {"content": "已读取统计信息。"}
@@ -49,9 +57,10 @@ def model_gateway():
                 self.wfile.write(body)
                 return
             if data.get("tools") and data["model"] != "text-only":
+                name = data["tools"][0]["function"]["name"]
                 message = {"content": None, "tool_calls": [{
                     "id": "call_sources", "type": "function",
-                    "function": {"name": "read_sources", "arguments": '{"numbers":[1]}'},
+                    "function": {"name": name, "arguments": '{"numbers":[1]}'},
                 }]}
             else:
                 message = {"content": "由我与队友共同负责设备联调[1]。"}
@@ -116,7 +125,7 @@ def test_compatible_probe_does_not_switch_live_model(client, model_gateway, monk
         "provider": "openai_compat", "openai_base_url": endpoint,
         "openai_model": model, "openai_api_key": "temporary-key",
     }).json()
-    assert [step["ok"] for step in result["steps"]] == [True, expected, True, False]
+    assert [step["ok"] for step in result["steps"]] == [True, expected, expected, True, False]
     assert result["ok"] is expected
     assert all(key == "Bearer temporary-key" for _, key, _ in requests)
     assert llm.get_llm() is original

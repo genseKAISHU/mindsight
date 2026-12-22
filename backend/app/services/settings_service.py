@@ -227,6 +227,26 @@ def _test_compatible_model(payload: dict, saved: dict) -> dict:
             raise LLMError("模型未返回有效的 read_sources 调用")
         return "模型成功选择合成来源"
 
+    def tool_roundtrip():
+        schema = [{"type": "function", "function": {"name": "probe_value", "description": "读取测试值",
+                   "parameters": {"type": "object", "properties": {}}}}]
+        messages = [{"role": "user", "content": "请调用 probe_value，再复述返回的测试值。"}]
+        message = llm.chat_raw(messages, tools=schema)
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            raise LLMError("模型未返回可用的工具调用")
+        call = calls[0]
+        if (not isinstance(call.get("id"), str) or not call["id"]
+                or not isinstance(call.get("function"), dict)
+                or call["function"].get("name") != "probe_value"):
+            raise LLMError("工具调用缺少编号或名称不正确")
+        messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": '{"value":"mindsight-probe-42"}'})
+        answer = llm.chat_complete(messages)
+        if "mindsight-probe-42" not in answer:
+            raise LLMError("模型未复述工具返回的测试值")
+        return "模型读取并复述了合成工具结果"
+
     def streaming():
         pieces = list(llm.chat([{"role": "user", "content": "回复：在线"}]))
         if not "".join(pieces).strip():
@@ -238,7 +258,8 @@ def _test_compatible_model(payload: dict, saved: dict) -> dict:
         return f"向量维度 {len(vectors[0])}"
 
     steps = []
-    checks = (("生成", generation), ("档案选材工具", tools), ("流式生成", streaming), ("卡片向量化（独立检查）", embedding))
+    checks = (("生成", generation), ("档案选材工具", tools), ("工具结果回传", tool_roundtrip),
+              ("流式生成", streaming), ("卡片向量化（独立检查）", embedding))
     for name, check in checks:
         start = time.perf_counter()
         try:
@@ -248,7 +269,7 @@ def _test_compatible_model(payload: dict, saved: dict) -> dict:
             detail = str(exc)
             ok = False
         steps.append({"name": name, "ok": ok, "ms": round((time.perf_counter() - start) * 1000), "detail": detail})
-    return {"ok": all(step["ok"] for step in steps[:3]), "steps": steps}
+    return {"ok": all(step["ok"] for step in steps[:4]), "steps": steps}
 
 
 # ---------- Markdown 导入导出 ----------
