@@ -77,6 +77,21 @@ def test_connectivity_mock(client):
     assert body["steps"][0]["name"] == "mock 模式"
 
 
+def test_ollama_probe_does_not_change_running_provider(client, monkeypatch):
+    from app import llm
+    from app.services import settings_service
+    original = llm.get_llm()
+    original_live_apply = settings_service._live_apply
+    def forbidden(*args, **kwargs):
+        raise AssertionError("探测期间不能改变运行配置")
+    monkeypatch.setattr(settings_service, "_live_apply", forbidden)
+    result = client.post("/api/settings/test", json={"provider": "ollama",
+        "ollama_base_url": "http://127.0.0.1:1", "ollama_model": "synthetic"}).json()
+    assert not result["ok"]
+    assert llm.get_llm() is original
+    monkeypatch.setattr(settings_service, "_live_apply", original_live_apply)
+
+
 def test_export_and_import_roundtrip(client, db):
     client.post("/api/cards", json={"type": "mood", "content": "导出测试的第一张卡片内容", "mood": "平静", "tag_names": ["测试"]})
     client.post("/api/cards", json={"type": "note", "content": "导出测试的知识卡片内容", "tag_names": ["AI"]})

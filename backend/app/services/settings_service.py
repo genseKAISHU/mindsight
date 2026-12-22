@@ -117,34 +117,6 @@ def update_settings(payload: dict) -> dict:
     return read_settings()
 
 
-def apply_temporarily(payload: dict):
-    """临时应用一组配置(用于"先测后存"),返回恢复函数。"""
-    snapshot = read_settings()
-    updates = {
-        "LLM_PROVIDER": payload.get("provider", snapshot["provider"]),
-        "OLLAMA_BASE_URL": payload.get("ollama_base_url") or snapshot["ollama_base_url"],
-        "OLLAMA_MODEL": payload.get("ollama_model") or snapshot["ollama_model"],
-        "OLLAMA_EMBED_MODEL": payload.get("ollama_embed_model") or snapshot["ollama_embed_model"],
-        "OPENAI_BASE_URL": payload.get("openai_base_url") or snapshot["openai_base_url"],
-        "OPENAI_MODEL": payload.get("openai_model") or snapshot["openai_model"],
-    }
-    _live_apply(updates)
-
-    def restore():
-        _live_apply(
-            {
-                "LLM_PROVIDER": snapshot["provider"],
-                "OLLAMA_BASE_URL": snapshot["ollama_base_url"],
-                "OLLAMA_MODEL": snapshot["ollama_model"],
-                "OLLAMA_EMBED_MODEL": snapshot["ollama_embed_model"],
-                "OPENAI_BASE_URL": snapshot["openai_base_url"],
-                "OPENAI_MODEL": snapshot["openai_model"],
-            }
-        )
-
-    return restore
-
-
 # ---------- 连通性测试 ----------
 
 def test_connectivity(payload: dict | None = None) -> dict:
@@ -155,51 +127,54 @@ def test_connectivity(payload: dict | None = None) -> dict:
     saved = read_settings()
     if (payload or {}).get("provider", saved["provider"]) == "openai_compat":
         return _test_compatible_model(payload or {}, saved)
-    restore = apply_temporarily(payload) if payload else None
     steps: list[dict] = []
-    try:
-        cur = read_settings()
-        base = cur["ollama_base_url"].rstrip("/")
+    cur = dict(saved)
+    if payload:
+        for key in ("provider", "ollama_base_url", "ollama_model", "ollama_embed_model"):
+            if payload.get(key):
+                cur[key] = payload[key]
+    base = cur["ollama_base_url"].rstrip("/")
 
-        def probe(name: str, fn):
-            t0 = time.perf_counter()
-            try:
-                detail = fn()
-                steps.append({"name": name, "ok": True, "ms": round((time.perf_counter() - t0) * 1000), "detail": detail or ""})
-            except Exception as e:  # noqa: BLE001 探测失败就是结果
-                steps.append({"name": name, "ok": False, "ms": round((time.perf_counter() - t0) * 1000), "detail": str(e)[:160]})
+    def probe(name: str, fn):
+        t0 = time.perf_counter()
+        try:
+            detail = fn()
+            steps.append({"name": name, "ok": True, "ms": round((time.perf_counter() - t0) * 1000), "detail": detail or ""})
+        except Exception as e:  # noqa: BLE001 探测失败就是结果
+            steps.append({"name": name, "ok": False, "ms": round((time.perf_counter() - t0) * 1000), "detail": str(e)[:160]})
 
-        if cur["provider"] == "ollama":
-            def _tags():
-                r = httpx.get(f"{base}/api/tags", timeout=4)
-                r.raise_for_status()
-                names = [m.get("name", "?") for m in r.json().get("models", [])]
-                return f"已安装模型: {', '.join(names) or '(无)'}"
+    if cur["provider"] == "ollama":
+        def _tags():
+            r = httpx.get(f"{base}/api/tags", timeout=4)
+            r.raise_for_status()
+            names = [m.get("name", "?") for m in r.json().get("models", [])]
+            return f"已安装模型: {', '.join(names) or '(无)'}"
 
-            def _embed():
-                from app.llm import embed_texts
+        def _embed():
+            r = httpx.post(f"{base}/api/embed", json={"model": cur["ollama_embed_model"],
+                           "input": ["连通性测试"]}, timeout=45)
+            r.raise_for_status()
+            vectors = r.json().get("embeddings") or []
+            if len(vectors) != 1 or not isinstance(vectors[0], list) or not vectors[0]:
+                raise ValueError("向量化响应格式异常")
+            return f"向量维度 {len(vectors[0])}(模型 {cur['ollama_embed_model']})"
 
-                vec = embed_texts(["连通性测试"])
-                return f"向量维度 {len(vec[0])}(模型 {cur['ollama_embed_model']})"
+        def _chat():
+            r = httpx.post(
+                f"{base}/api/chat",
+                json={"model": cur["ollama_model"], "messages": [{"role": "user", "content": "回复两个字:在线"}], "stream": False},
+                timeout=45,
+            )
+            r.raise_for_status()
+            return f"生成模型 {cur['ollama_model']} 应答正常"
 
-            def _chat():
-                r = httpx.post(
-                    f"{base}/api/chat",
-                    json={"model": cur["ollama_model"], "messages": [{"role": "user", "content": "回复两个字:在线"}], "stream": False},
-                    timeout=45,
-                )
-                r.raise_for_status()
-                return f"生成模型 {cur['ollama_model']} 应答正常"
+        probe("服务可达", _tags)
+        probe("向量化", _embed)
+        probe("生成", _chat)
+    else:
+        steps.append({"name": "mock 模式", "ok": True, "ms": 0, "detail": "无需连通外部服务"})
 
-            probe("服务可达", _tags)
-            probe("向量化", _embed)
-            probe("生成", _chat)
-        else:
-            steps.append({"name": "mock 模式", "ok": True, "ms": 0, "detail": "无需连通外部服务"})
-
-        return {"ok": all(s["ok"] for s in steps), "steps": steps}
-    finally:
-        restore and restore()
+    return {"ok": all(s["ok"] for s in steps), "steps": steps}
 
 
 def _test_compatible_model(payload: dict, saved: dict) -> dict:
