@@ -37,6 +37,28 @@ def test_tool_create_card(client, db):
     assert after == before + 1
 
 
+def test_create_card_retry_and_concurrent_runs_are_idempotent(client, db):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.services import agent_service
+
+    turn = client.post("/api/chat", json={"question": "记下学习笔记"}).json()
+    args = {"type": "note", "content": "并发请求中的笔记", "tag_names": []}
+    def run():
+        return agent_service._tool_create_card(args, conversation_id=turn["conversation_id"],
+                                               question_id=turn["message_id"], action_index=0)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: run(), range(2)))
+    assert results[0]["card_id"] == results[1]["card_id"]
+    assert sum(result.get("replayed", False) for result in results) == 1
+    with pytest.raises(ValueError, match="内容发生变化"):
+        agent_service._tool_create_card({**args, "content": "另一条"}, conversation_id=turn["conversation_id"],
+                                        question_id=turn["message_id"], action_index=0)
+    separate = client.post("/api/chat", json={"question": "记下学习笔记"}).json()
+    other = agent_service._tool_create_card(args, conversation_id=separate["conversation_id"],
+                                            question_id=separate["message_id"], action_index=0)
+    assert other["card_id"] != results[0]["card_id"]
+
+
 def test_tool_search_cards(client, db):
     from app.services import agent_service
 

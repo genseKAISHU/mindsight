@@ -22,6 +22,8 @@ class OpenAICompatProvider(LLMProvider):
     """OpenAI 兼容协议实现（SSE 流式解析 delta.content）。"""
 
     supports_tools = True
+    supports_tool_roundtrip = True
+    requires_tool_call_id = True
 
     @staticmethod
     def _wire_messages(messages):

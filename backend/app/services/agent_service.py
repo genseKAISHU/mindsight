@@ -17,7 +17,7 @@ import logging
 import threading
 from collections.abc import Iterator
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from app.database import SessionLocal
 from app.llm import get_llm
@@ -99,20 +99,46 @@ _TOOL_SUMMARY = {
 
 # ---------- 工具执行(每个工具独立短会话) ----------
 
-def _tool_create_card(args: dict) -> dict:
+def _tool_create_card(args: dict, *, conversation_id: int | None = None,
+                      question_id: int | None = None, action_index: int = 0) -> dict:
     from app.schemas.card import CardCreate
     from app.services import card_service
 
     db = SessionLocal()
     try:
+        if question_id is not None:
+            inspector = inspect(db.get_bind())
+            for table in ("conversation", "message", "card", "tag", "card_tag"):
+                if inspector.get_table_options(table).get("mysql_engine", "").lower() != "innodb":
+                    raise ValueError("当前数据库表不支持安全重试，请先迁移到 InnoDB")
+            db.get(Conversation, conversation_id, with_for_update=True)
+            question = db.get(Message, question_id)
+            if question is None or question.conversation_id != conversation_id or question.role != "user":
+                raise ValueError("找不到对应的用户请求")
+            actions = list(question.citations or [])
+            prior = next((item for item in actions if item.get("action_index") == action_index), None)
+            if prior:
+                if prior.get("arguments") != args:
+                    raise ValueError("重试时建卡内容发生变化，请核对之前创建的卡片")
+                return {"card_id": prior["card_id"], "ok": True, "replayed": True}
+            latest = db.scalar(select(Message.id).where(Message.conversation_id == conversation_id)
+                               .order_by(Message.id.desc()).limit(1))
+            if latest != question_id:
+                raise ValueError("会话已更新，请重新发起请求")
         card = card_service.create_card(
             db,
             CardCreate(
                 type=args.get("type", "note"),
                 content=(args.get("content") or "").strip(),
                 tag_names=args.get("tag_names") or [],
-            ),
+            ), commit=question_id is None,
         )
+        if question_id is not None:
+            actions.append({"action_index": action_index, "card_id": card.id, "arguments": args})
+            question.citations = actions
+            db.commit()
+            db.refresh(card)
+            card_service._sync_vector_upsert(card)
         # 心情卡走后台异步情绪标注(与 API 创建路径行为一致)
         if card.type == "mood" and not card.mood:
             threading.Thread(
@@ -308,12 +334,24 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
 
     try:
         answer = ""
+        write_index = 0
         for _round in range(TOOL_MAX_ROUNDS):
             message = llm.chat_raw(chat_messages, tools=TOOLS_SCHEMA)
             tool_calls = message.get("tool_calls") or []
             if not tool_calls:
                 answer = (message.get("content") or "").strip()
                 break
+            if not isinstance(tool_calls, list) or any(
+                not isinstance(call, dict) or not isinstance(call.get("function"), dict)
+                or (getattr(llm, "requires_tool_call_id", False)
+                    and (not isinstance(call.get("id"), str) or not call["id"]))
+                for call in tool_calls
+            ):
+                raise LLMError("模型返回的工具调用格式不完整")
+            if getattr(llm, "requires_tool_call_id", False):
+                ids = [call["id"] for call in tool_calls]
+                if len(ids) != len(set(ids)):
+                    raise LLMError("模型返回了重复的工具调用编号")
             # 记录 assistant 的工具调用回合
             chat_messages.append(
                 {
@@ -326,42 +364,39 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
                 fn = call.get("function", {})
                 name = fn.get("name", "")
                 args = _parse_tool_args(fn.get("arguments"))
-                result = execute_tool(name, args)
-                summary_text = _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(
-                    result
-                )
+                if name == "create_card":
+                    try:
+                        result = _tool_create_card(args, conversation_id=conversation_id,
+                                                   question_id=messages[-1].id, action_index=write_index)
+                    except Exception as exc:
+                        result = {"error": str(exc)[:200]}
+                    write_index += 1
+                else:
+                    result = execute_tool(name, args)
+                summary_text = (f"工具 {name} 执行失败：{result['error']}" if "error" in result else
+                                _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(result))
                 yield _sse_frame({"type": "tool", "name": name, "summary": summary_text})
-                chat_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_name": name,
-                        "name": name,
-                        "content": json.dumps(result, ensure_ascii=False)[:1200],
-                    }
-                )
+                tool_result = {"role": "tool", "tool_name": name, "name": name,
+                               "content": json.dumps(result, ensure_ascii=False)[:1200]}
+                if call.get("id"):
+                    tool_result["tool_call_id"] = call["id"]
+                chat_messages.append(tool_result)
         else:
-            answer = "我处理了你的请求,但没能生成总结。"
+            raise LLMError("工具调用次数达到上限，未生成最终回答")
 
-        # 模型偶发在工具轮后输出空内容: 剥掉工具轮消息,再纯文本问一次
+        # 空回答不表示工具成功完成，保留重试入口。
         if not answer:
-            try:
-                plain = [
-                    m
-                    for m in chat_messages
-                    if m.get("role") in ("system", "user", "assistant")
-                    and not m.get("tool_calls")
-                ]
-                answer = (llm.chat_complete(plain) or "").strip()
-            except LLMError:
-                answer = "已处理,但总结生成失败。"
+            raise LLMError("模型未返回有效回答，可重试并核对工具执行记录")
     except LLMError as exc:
         yield _sse_frame({"type": "error", "detail": f"模型服务不可用:{exc}"})
-        _save_assistant_message(conversation_id, f"(模型服务不可用:{exc})", None)
         return
 
     # 阶段 5: 逐段下发 + 落库 + 摘要记忆
+    message_id = _save_assistant_message(conversation_id, answer, hits, question_id=messages[-1].id)
+    if message_id is None:
+        yield _sse_frame({"type": "error", "detail": "会话已更新，请重新打开查看"})
+        return
     for i in range(0, len(answer), 24):
         yield _sse_frame({"type": "delta", "text": answer[i : i + 24]})
-    message_id = _save_assistant_message(conversation_id, answer, hits)
     _kick_summary_thread(conversation_id)
     yield _sse_frame({"type": "done", "citations": hits, "message_id": message_id})

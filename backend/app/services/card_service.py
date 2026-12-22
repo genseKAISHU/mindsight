@@ -51,7 +51,7 @@ def _sync_vector_remove(card_id: int) -> None:
         logger.debug("向量索引删除跳过: %s", e)
 
 
-def create_card(db: Session, data: CardCreate) -> Card:
+def create_card(db: Session, data: CardCreate, *, commit: bool = True) -> Card:
     mood = normalize_mood(data.mood)
     card = Card(
         type=data.type,
@@ -61,9 +61,12 @@ def create_card(db: Session, data: CardCreate) -> Card:
     )
     card.tags = _get_or_create_tags(db, data.tag_names)
     db.add(card)
-    db.commit()
-    db.refresh(card)
-    _sync_vector_upsert(card)
+    if commit:
+        db.commit()
+        db.refresh(card)
+        _sync_vector_upsert(card)
+    else:
+        db.flush()
     return card
 
 

@@ -36,6 +36,18 @@ def model_gateway():
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if data["model"] == "roundtrip":
+                if any(m.get("role") == "tool" for m in data["messages"]):
+                    message = {"content": "已读取统计信息。"}
+                else:
+                    message = {"content": None, "tool_calls": [{"id": "call_stats", "type": "function",
+                        "function": {"name": "get_stats", "arguments": "{}"}}]}
+                body = json.dumps({"choices": [{"message": message}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if data.get("tools") and data["model"] != "text-only":
                 message = {"content": None, "tool_calls": [{
                     "id": "call_sources", "type": "function",
@@ -129,3 +141,21 @@ def test_compatible_stream_rejects_interruption(monkeypatch):
     provider = OpenAICompatProvider(base_url="http://localhost/v1", api_key="test", model="test")
     with pytest.raises(LLMError, match="提前结束"):
         list(provider.chat([{"role": "user", "content": "hello"}]))
+
+
+def test_compatible_agent_roundtrip_sends_tool_identity(client, model_gateway, monkeypatch):
+    endpoint, requests = model_gateway
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setattr(llm, "_instances", {})
+    for name, value in {"OPENAI_BASE_URL": endpoint, "OPENAI_API_KEY": "synthetic",
+                        "OPENAI_MODEL": "roundtrip"}.items():
+        monkeypatch.setattr(config, name, value)
+    cid = client.post("/api/chat", json={"question": "我的记录统计"}).json()["conversation_id"]
+    events = [json.loads(line) for line in client.get(f"/api/chat/{cid}/stream").text.splitlines() if line]
+    assert any(event["type"] == "tool" and event["name"] == "get_stats" for event in events)
+    assert events[-1]["type"] == "done"
+    calls = [payload for path, _, payload in requests if path.endswith("/chat/completions")
+             and payload.get("model") == "roundtrip"]
+    tool_message = next(m for m in calls[1]["messages"] if m["role"] == "tool")
+    assert tool_message["tool_call_id"] == "call_stats"
+    assert "total_cards" in tool_message["content"]
