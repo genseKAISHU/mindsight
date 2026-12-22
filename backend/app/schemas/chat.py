@@ -29,6 +29,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list | None
+    tools: list[dict] = Field(default_factory=list)
     created_at: datetime
 
 

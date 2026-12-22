@@ -86,7 +86,11 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
             created_at=conversation.created_at,
         ),
         messages=[
-            MessageOut.model_validate(m) for m in conversation.messages
+            MessageOut.model_validate(m).model_copy(update={"tools": [
+                item["event"] for item in (m.citations or [])
+                if isinstance(item, dict) and isinstance(item.get("event"), dict)
+            ] if m.role == "user" else []})
+            for m in conversation.messages
         ],
     )
     return detail

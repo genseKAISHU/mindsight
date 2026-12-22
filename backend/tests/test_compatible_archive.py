@@ -152,7 +152,7 @@ def test_compatible_stream_rejects_interruption(monkeypatch):
         list(provider.chat([{"role": "user", "content": "hello"}]))
 
 
-def test_compatible_agent_roundtrip_sends_tool_identity(client, model_gateway, monkeypatch):
+def test_compatible_agent_roundtrip_sends_tool_identity(client, db, model_gateway, monkeypatch):
     endpoint, requests = model_gateway
     monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
     monkeypatch.setattr(llm, "_instances", {})
@@ -168,3 +168,7 @@ def test_compatible_agent_roundtrip_sends_tool_identity(client, model_gateway, m
     tool_message = next(m for m in calls[1]["messages"] if m["role"] == "tool")
     assert tool_message["tool_call_id"] == "call_stats"
     assert "total_cards" in tool_message["content"]
+    db.rollback()
+    history = client.get(f"/api/conversations/{cid}").json()["messages"]
+    assert history[0]["tools"][0]["name"] == "get_stats"
+    assert "卡片" in history[0]["tools"][0]["summary"]

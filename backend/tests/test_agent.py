@@ -50,6 +50,9 @@ def test_create_card_retry_and_concurrent_runs_are_idempotent(client, db):
         results = list(executor.map(lambda _: run(), range(2)))
     assert results[0]["card_id"] == results[1]["card_id"]
     assert sum(result.get("replayed", False) for result in results) == 1
+    db.rollback()
+    history = client.get(f"/api/conversations/{turn['conversation_id']}").json()["messages"]
+    assert history[0]["tools"] == [{"name": "create_card", "summary": f"已写入卡片 #{results[0]['card_id']}"}]
     with pytest.raises(ValueError, match="内容发生变化"):
         agent_service._tool_create_card({**args, "content": "另一条"}, conversation_id=turn["conversation_id"],
                                         question_id=turn["message_id"], action_index=0)

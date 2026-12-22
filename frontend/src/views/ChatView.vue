@@ -240,6 +240,9 @@ onMounted(async () => {
         <template v-for="m in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
+            <div v-if="m.tools?.length" class="tool-chips">
+              <span v-for="(t, ti) in m.tools" :key="ti" class="tool-chip">⚙ {{ t.summary }}</span>
+            </div>
             <button v-if="activeConv?.portfolio_id && m.id > 0" class="cite-toggle" :disabled="!!noteStatus[m.id]"
               @click="keepNote(m.id)">{{ noteStatus[m.id] || '把这句收入经历笔记' }}</button>
           </div>

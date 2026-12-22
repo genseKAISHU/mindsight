@@ -134,7 +134,8 @@ def _tool_create_card(args: dict, *, conversation_id: int | None = None,
             ), commit=question_id is None,
         )
         if question_id is not None:
-            actions.append({"action_index": action_index, "card_id": card.id, "arguments": args})
+            actions.append({"action_index": action_index, "card_id": card.id, "arguments": args,
+                            "event": {"name": "create_card", "summary": f"已写入卡片 #{card.id}"}})
             question.citations = actions
             db.commit()
             db.refresh(card)
@@ -207,6 +208,17 @@ def execute_tool(name: str, args: dict) -> dict:
     except Exception as e:  # noqa: BLE001 工具失败不拖垮整个回答
         logger.warning("工具 %s 执行失败: %s", name, e)
         return {"error": str(e)[:200]}
+
+
+def _record_tool_event(conversation_id: int, question_id: int, event: dict) -> None:
+    """把实际工具结果写入所属消息，以便断线和重开后核对。"""
+    with SessionLocal() as db:
+        db.get(Conversation, conversation_id, with_for_update=True)
+        message = db.get(Message, question_id)
+        if message is None or message.conversation_id != conversation_id or message.role != "user":
+            raise LLMError("会话已更新，无法保存工具记录")
+        message.citations = [*(message.citations or []), {"event": event}]
+        db.commit()
 
 
 # ---------- 会话摘要记忆 ----------
@@ -377,6 +389,8 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
                     result = execute_tool(name, args)
                 summary_text = (f"工具 {name} 执行失败：{result['error']}" if "error" in result else
                                 _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(result))
+                if name != "create_card" or "error" in result:
+                    _record_tool_event(conversation_id, messages[-1].id, {"name": name, "summary": summary_text})
                 yield _sse_frame({"type": "tool", "name": name, "summary": summary_text})
                 tool_result = {"role": "tool", "tool_name": name, "name": name,
                                "content": json.dumps(result, ensure_ascii=False)[:1200]}
