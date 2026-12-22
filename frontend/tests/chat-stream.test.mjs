@@ -14,11 +14,18 @@ async function observe(t, body) {
   const events = []
   await streamAnswer(1, {
     onDelta: text => events.push(['delta', text]),
+    onTool: frame => events.push(['tool', frame.name]),
     onDone: frame => events.push(['done', frame.message_id]),
     onError: reason => events.push(['error', reason])
   })
   return events
 }
+
+test('工具轨迹到达后仍可接收回答和完成事件', async t => {
+  const body = '{"type":"tool","name":"read_sources"}\n\n'
+    + '{"type":"delta","text":"有依据的回答"}\n\n{"type":"done","message_id":3}\n\n'
+  assert.deepEqual(await observe(t, body), [['tool', 'read_sources'], ['delta', '有依据的回答'], ['done', 3]])
+})
 
 test('提前断流必须报告失败', async t => {
   const events = await observe(t, '{"type":"delta","text":"部分内容"}\n\n')

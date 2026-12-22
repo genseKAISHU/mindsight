@@ -339,7 +339,7 @@ onMounted(async () => {
             <AppIcon name="send" :size="16" />
           </button>
         </div>
-        <p class="chat-disclaimer text-faint">回答由本地模型生成,基于卡片检索,可能不完整</p>
+        <p class="chat-disclaimer text-faint">回答由当前配置的模型生成，请结合来源核对。</p>
       </footer>
     </section>
   </div>

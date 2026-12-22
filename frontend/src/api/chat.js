@@ -29,7 +29,7 @@ export function reindex() {
  * @param {number} conversationId 会话 id
  * @param {{onDelta, onTool, onDone, onError, signal}} handlers 逐帧回调与中断信号
  */
-export async function streamAnswer(conversationId, { onDelta, onDone, onError, signal }) {
+export async function streamAnswer(conversationId, { onDelta, onTool, onDone, onError, signal }) {
   let reader
   try {
     const resp = await fetch(`/api/chat/${conversationId}/stream`, {
