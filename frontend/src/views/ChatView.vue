@@ -149,6 +149,11 @@ async function send(text, resume = false) {
         if (myAbort.signal.aborted) return
         errorMsg.value = detail
         streaming.value = false
+        const failedMessageId = messages.value.at(-1)?.id
+        getConversation(convId).then(({ data }) => {
+          if (!myAbort.signal.aborted && activeId.value === convId && !sending.value && !streaming.value
+              && messages.value.at(-1)?.id === failedMessageId) messages.value = data.messages
+        }).catch(() => {})
       }
     })
   } catch (e) {
@@ -294,7 +299,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <button v-if="activeConv?.portfolio_id && messages.at(-1)?.role === 'user' && messages.at(-1).id > 0 && !streaming && !sending" class="sug" @click="send(null, true)">继续回答上一问</button>
+        <button v-if="activeId && messages.at(-1)?.role === 'user' && messages.at(-1).id > 0 && !streaming && !sending" class="sug" @click="send(null, true)">继续回答上一问</button>
         <p v-if="errorMsg" class="stream-error">⚠ {{ errorMsg }}</p>
       </div>
 

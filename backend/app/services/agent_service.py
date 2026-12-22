@@ -337,11 +337,15 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
             for piece in llm.chat(chat_messages):
                 parts.append(piece)
                 yield _sse_frame({"type": "delta", "text": piece})
-            message_id = _save_assistant_message(conversation_id, "".join(parts), hits)
+            if not "".join(parts).strip():
+                raise LLMError("模型返回空回答")
+            message_id = _save_assistant_message(conversation_id, "".join(parts), hits, question_id=messages[-1].id)
+            if message_id is None:
+                yield _sse_frame({"type": "error", "detail": "会话已更新，请重新打开查看"})
+                return
             yield _sse_frame({"type": "done", "citations": hits, "message_id": message_id})
         except LLMError as exc:
             yield _sse_frame({"type": "error", "detail": f"模型服务不可用:{exc}"})
-            _save_assistant_message(conversation_id, f"(模型服务不可用:{exc})", None)
         return
 
     try:

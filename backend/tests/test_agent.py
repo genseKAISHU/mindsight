@@ -62,6 +62,37 @@ def test_create_card_retry_and_concurrent_runs_are_idempotent(client, db):
     assert other["card_id"] != results[0]["card_id"]
 
 
+def test_failed_tool_turn_can_retry_and_keeps_executed_trace(client, db, monkeypatch):
+    from app.llm import LLMError
+    from app.services import agent_service
+
+    class Reader:
+        supports_tool_roundtrip = True
+        requires_tool_call_id = True
+        fail = True
+
+        def chat_raw(self, messages, tools):
+            if messages[-1]["role"] == "tool":
+                if self.fail:
+                    self.fail = False
+                    raise LLMError("连接中断")
+                return {"content": "已查看统计。"}
+            return {"tool_calls": [{"id": "stats", "function": {"name": "get_stats", "arguments": "{}"}}]}
+
+    reader = Reader()
+    monkeypatch.setattr(agent_service, "get_llm", lambda: reader)
+    turn = client.post("/api/chat", json={"question": "查看统计"}).json()
+    url = f"/api/chat/{turn['conversation_id']}/stream"
+    first = [json.loads(line) for line in client.get(url).text.splitlines() if line]
+    assert [event["type"] for event in first] == ["tool", "error"]
+    db.rollback()
+    history = client.get(f"/api/conversations/{turn['conversation_id']}").json()["messages"]
+    assert [message["role"] for message in history] == ["user"]
+    assert history[0]["tools"][0]["name"] == "get_stats"
+    second = [json.loads(line) for line in client.get(url).text.splitlines() if line]
+    assert second[-1]["type"] == "done"
+
+
 def test_tool_search_cards(client, db):
     from app.services import agent_service
 
