@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
   { path: '/', name: 'portfolios', component: () => import('../views/PortfolioView.vue') },
+  { path: '/materials', name: 'materials', component: () => import('../views/MaterialsView.vue') },
   { path: '/today', name: 'today', component: () => import('../views/TodayView.vue') },
   { path: '/timeline', name: 'timeline', component: () => import('../views/TimelineView.vue') },
   { path: '/search', name: 'search', component: () => import('../views/SearchView.vue') },

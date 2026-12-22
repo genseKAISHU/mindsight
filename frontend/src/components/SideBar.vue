@@ -12,6 +12,7 @@ const { preference, resolved, setPreference } = useTheme()
 
 const navItems = [
   { path: '/', name: 'portfolios', label: '经历档案', icon: 'timeline', match: (p) => p === '/' },
+  { path: '/materials', name: 'materials', label: '学习资料', icon: 'search' },
   { path: '/today', name: 'today', label: '日常速记', icon: 'today' },
   { path: '/timeline', name: 'timeline', label: '时间流', icon: 'timeline' },
   { path: '/search', name: 'search', label: '搜索', icon: 'search' },

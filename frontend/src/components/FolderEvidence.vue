@@ -102,9 +102,9 @@ onBeforeUnmount(cancel)
 <template>
   <details class="folder-evidence">
     <summary>从本地文件夹找材料</summary>
-    <p>笔记和源码在浏览器中读取，PDF、Word（.docx）和 PowerPoint（.pptx）由本机服务提取文字。选中的片段可随档案保存。</p>
+    <p>笔记、源码和 Notebook 在浏览器中读取，PDF、Word（.docx）和 PowerPoint（.pptx）由本机服务提取文字。选中的片段可随档案保存。</p>
     <label>选择项目或比赛文件夹<input type="file" webkitdirectory multiple @change="pick"></label>
-    <label>或选择文档<input type="file" multiple accept=".pdf,.docx,.pptx" @change="pick"></label>
+    <label>或选择文档<input type="file" multiple accept=".pdf,.docx,.pptx,.ipynb,.md,.txt,.py" @change="pick"></label>
     <template v-if="folder">
       <p>{{ folder }} · {{ files.length }} 份可检索文件（文档最多 32 MiB，源码和笔记最多 1 MiB）</p>
       <template v-if="portfolioId && files.length">

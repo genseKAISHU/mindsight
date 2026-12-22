@@ -184,6 +184,36 @@ def test_source_selection_rejects_malformed_calls_and_foreign_indices():
     assert selected == [1]
 
 
+def test_course_question_uses_saved_notebook_and_note(client, db, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from app.services import portfolio_agent
+
+    entries = [
+        dict(id=str(uuid4()), kind="note", title="课程笔记", content="学习率控制每次参数更新的步长。"),
+        dict(id=str(uuid4()), kind="material", title="练习.ipynb", location="课程/练习.ipynb",
+             content="课程/练习.ipynb · 第 2 个单元格（代码）\nlearning_rate = 0.1"),
+        dict(id=str(uuid4()), kind="material", title="讲义", location="D:/课程/讲义.pdf", content="讲义路径和说明")
+    ]
+    reader = SimpleNamespace(supports_tools=True,
+        chat_raw=lambda *args, **kwargs: {"tool_calls": [{"function": {
+            "name": "read_sources", "arguments": {"numbers": [1, 2]}}}]},
+        chat_complete=lambda messages: "学习率控制参数更新步长[1]，练习中设置为 0.1[2]。")
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: reader)
+    archive = client.post("/api/portfolios", json={"title": "机器学习", "categories": ["course"],
+                                                    "entries": entries}).json()
+    archive["entries"][0]["content"] += " 数值过大会影响稳定性。"
+    saved = client.put(f"/api/portfolios/{archive['id']}", json=archive)
+    assert saved.status_code == 200
+    assert len(client.get(f"/api/portfolios/{archive['id']}").json()["entries"]) == 3
+    turn = client.post("/api/chat", json={"portfolio_id": archive["id"], "question": "学习率有什么作用？"}).json()
+    assert "read_sources" in client.get(f"/api/chat/{turn['conversation_id']}/stream").text
+    db.rollback()
+    message = client.get(f"/api/conversations/{turn['conversation_id']}").json()["messages"][-1]
+    assert [item["source_id"] for item in message["citations"]] == [entries[0]["id"], entries[1]["id"]]
+    assert "第 2 个单元格" in message["citations"][1]["content"]
+
+
 def test_named_file_keeps_excerpts_and_avoids_unrelated_namesakes():
     from app.services.portfolio_agent import named_files
 

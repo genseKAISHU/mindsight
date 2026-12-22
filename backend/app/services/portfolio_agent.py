@@ -17,7 +17,7 @@ READ = {"type": "function", "function": {
 
 
 def choose_sources(llm, catalog, question, history):
-    messages = [{"role": "system", "content": "你是档案检索员。根据问题调用 read_sources，选最相关的来源。优先本人分工与相关技术材料。"},
+    messages = [{"role": "system", "content": "你是档案检索员。根据问题调用 read_sources，选最相关的来源。有关个人贡献的问题优先分工和相关技术材料。"},
                 *history[-4:], {"role": "user", "content": json.dumps(catalog, ensure_ascii=False) + "\n" + question}]
     if getattr(llm, "supports_tools", False):
         response = llm.chat_raw(messages, tools=[READ])
@@ -117,9 +117,9 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
         if citations:
             evidence = "\n".join(f"[{i}] {c['title']}\n{c['content']}" for i, c in enumerate(citations, 1))
             messages = [{"role": "system", "content": "你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。"
-                         "每项事实注明[编号]。分开说明本人、共同负责、队友工作。工程代码能证明模块存在，不能证明作者。"
+                         "每项事实注明[编号]。有关个人贡献的问题要分清本人、共同负责与队友工作。工程代码能证明模块存在，不能证明作者。"
                          "共同负责的事项只列在共同分工中。源码中的函数只用来说明工程行为。"
-                         "逐份回答用户点名的文件能说明什么，并注明对应编号。缺个人细节时只问一个具体问题。回答在250字内。"},
+                         "逐份回答用户点名的文件能说明什么，并注明对应编号。资料不足时说明缺少什么并提出具体问题。回答在250字内。"},
                         *history[-6:], {"role": "user", "content": f"档案：{title}\n资料：\n{evidence}\n问题：{question}"}]
             answer = llm.chat_complete(messages).strip()
             if not answer:
@@ -130,7 +130,7 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                 if n in named and f"[{i}]" not in answer:
                     answer += f"\n\n点名材料原文 [{i}]\n{citations[i - 1]['content']}"
         else:
-            answer = "本轮未取得可引用的材料。哪一条记录能说明你的分工？"
+            answer = "这份经历还没有可引用的材料。可以先添加与问题有关的笔记或资料片段。"
     except LLMError as exc:
         yield _sse_frame({"type": "error", "detail": f"档案模型调用失败：{exc}"})
         return

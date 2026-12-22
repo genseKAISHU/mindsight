@@ -35,6 +35,18 @@ test('文档命中后保存真实页码，单独选择的文件也能定位', as
   assert.equal(found.hits[0].content, '比赛.pdf · 第 7 页\n共同负责设备调试')
 })
 
+test('Notebook 搜索单元格源码并保留单元格编号', async () => {
+  const notebook = file('课程/练习.ipynb', JSON.stringify({ cells: [
+    { cell_type: 'markdown', source: ['# 梯度下降\n', '步长控制更新幅度'] },
+    { cell_type: 'code', source: ['learning_rate = 0.1\n', 'weights -= learning_rate * gradient'] },
+    { cell_type: 'code', source: ['pass'], outputs: [{ text: '不应收录的输出' }] }
+  ] }))
+  const result = await searchFolder(folderCandidates([notebook]), 'learning_rate', signal())
+  assert.match(result.hits[0].content, /第 2 个单元格（代码）/)
+  assert.match(result.hits[0].content, /weights -= learning_rate/)
+  assert.doesNotMatch(result.hits[0].content, /不应收录的输出/)
+})
+
 test('停止后不再返回旧查询，较长片段适合档案对话的实际引用长度', async () => {
   const source = file('竞赛/a.c', 'hello'.repeat(1000))
   await assert.rejects(searchFolder([source], 'hello', AbortSignal.abort()), { name: 'AbortError' })

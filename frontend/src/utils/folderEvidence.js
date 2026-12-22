@@ -1,5 +1,5 @@
 // 在浏览器中查找文件，只把用户挑选的片段交给档案编辑器。
-const formats = /\.(?:md|txt|rst|c|h|cpp|hpp|py|js|ts|ets|java|kt|vue|ino)$/i
+const formats = /\.(?:md|txt|rst|c|h|cpp|hpp|py|js|ts|ets|java|kt|vue|ino|ipynb)$/i
 const ignoredDirs = new Set(['node_modules', 'build', 'dist', 'drivers', 'middlewares', 'vendor', 'venv', 'oh_modules', 'target', '__pycache__'])
 const maxFileBytes = 1024 * 1024
 const scanBudget = 32 * maxFileBytes
@@ -43,8 +43,22 @@ export async function searchFolder(files, query, signal, { bodyOnly = false, pre
     bytes += file.size
     let lines
     try {
-      if (documentFormat(file.name)) {
-        const units = await loadDocument(file, signal)
+      if (documentFormat(file.name) || /\.ipynb$/i.test(file.name)) {
+        let units
+        if (/\.ipynb$/i.test(file.name)) {
+          const notebook = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()))
+          if (!Array.isArray(notebook.cells)) throw new Error('Notebook 缺少单元格')
+          units = notebook.cells.flatMap((cell, index) => {
+            if (!['code', 'markdown'].includes(cell.cell_type)) return []
+            const source = Array.isArray(cell.source) ? cell.source.join('') : cell.source
+            return typeof source === 'string' && source.trim()
+              ? [{ label: '第 ' + (index + 1) + ' 个单元格（' + (cell.cell_type === 'code' ? '代码' : '笔记') + '）', text: source }]
+              : []
+          })
+          if (!units.length) throw new Error('Notebook 没有可读取的代码或笔记')
+        } else {
+          units = await loadDocument(file, signal)
+        }
         signal.throwIfAborted()
         const ranked = units.map(unit => {
           const text = unit.text.toLowerCase()

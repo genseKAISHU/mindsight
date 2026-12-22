@@ -232,7 +232,7 @@ onMounted(async () => {
           <h2 class="font-display">{{ archiveId ? '和这份经历聊聊天' : '和自己的笔记聊聊天' }}</h2>
           <p class="hero-sub">{{ archiveId ? route.query.title : "根据笔记回答，并附来源" }}</p>
           <div class="sug-row">
-            <button v-for="s in (archiveId ? ['我在比赛里具体做了什么？', '有哪些可复用的经验？'] : suggestions)" :key="s" class="sug" @click="send(s)">{{ s }}</button>
+            <button v-for="s in (archiveId ? ['这份资料讲了什么？', '帮我整理需要复习的要点'] : suggestions)" :key="s" class="sug" @click="send(s)">{{ s }}</button>
           </div>
         </div>
 

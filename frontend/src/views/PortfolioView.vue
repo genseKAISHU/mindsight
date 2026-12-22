@@ -2,12 +2,13 @@
 import EmptyState from '../components/EmptyState.vue'
 import FolderEvidence from '../components/FolderEvidence.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import http from '../api/http'
 
 const labels = { course: '课程', competition: '竞赛', project: '项目', research: '科研', other: '其他' }
 const router = useRouter()
+const route = useRoute()
 const documents = ref([])
 const doc = ref(null)
 const baseline = ref('')
@@ -40,7 +41,19 @@ function beforeUnload(event) {
 }
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
-  run(refresh)
+  run(async () => {
+    await refresh()
+    const id = Number(route.query.portfolio)
+    if (id) {
+      load((await http.get('/portfolios/' + id)).data)
+      if (route.query.source) {
+        await nextTick()
+        documentScroll(route.query.source)
+      }
+    } else if (route.query.create === 'course') {
+      load({ title: '', categories: ['course'], overview: '', entries: [], draft: '' })
+    }
+  })
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 
