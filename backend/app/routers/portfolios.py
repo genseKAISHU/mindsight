@@ -121,6 +121,44 @@ class FolderTask(BaseModel):
     paths: list[Annotated[str, Field(min_length=1, max_length=2048)]] = Field(min_length=1, max_length=120)
 
 
+class OrganizeTask(BaseModel):
+    revision: int = Field(ge=1)
+    question: str = Field(min_length=1, max_length=2000)
+    sources: list[Entry] = Field(min_length=1, max_length=4)
+
+
+@router.post("/{portfolio_id}/organize")
+def organize(portfolio_id: int, payload: OrganizeTask, db: Session = Depends(get_db)):
+    """仅生成可审阅草稿；调用方明确保存前不修改档案。"""
+    doc = find(db, portfolio_id)
+    if doc.revision != payload.revision:
+        raise HTTPException(409, "档案已更新，请重新打开后整理")
+    if len({source.id for source in payload.sources}) != len(payload.sources):
+        raise HTTPException(422, "请选用不同的来源")
+    snapshots = [SourceSnapshot(source_id=source.id, source_title=source.title,
+                                excerpt=source.content[:3000]) for source in payload.sources]
+    evidence = [{"编号": i, "类型": source.kind, "标题": source.title,
+                 "路径": source.location, "原文": snapshot.excerpt}
+                for i, (source, snapshot) in enumerate(zip(payload.sources, snapshots), 1)]
+    messages = [{"role": "system", "content": "根据资料整理学习或竞赛任务。区分资料明确记载的事实、团队成果、本人及共同工作；"
+                 "代码或文件不能证明作者。资料不足时列出待确认问题，不要猜测。每个段落都必须标注相关来源编号如 [1]。"},
+                {"role": "user", "content": json.dumps({"任务": payload.question, "资料": evidence}, ensure_ascii=False)}]
+    db.commit()
+    try:
+        answer = get_llm().chat_complete(messages).strip()
+    except LLMError as exc:
+        raise HTTPException(503, "模型整理失败，请检查连接后重试；选中的材料仍在页面中") from exc
+    if not answer or len(answer) > 30000:
+        raise HTTPException(502, "模型返回的草稿为空或过长，请重试")
+    allowed = {str(i) for i in range(1, len(snapshots) + 1)}
+    for paragraph in re.split(r"\n\s*\n", answer):
+        numbers = set(re.findall(r"\[([0-9]+)\]", paragraph))
+        if not numbers or not numbers <= allowed:
+            raise HTTPException(502, "草稿有段落缺少有效来源编号，请重试并核对材料")
+    return Candidate(**snapshots[0].model_dump(), text=answer, additional_sources=snapshots[1:],
+                     revision=payload.revision, purpose="review")
+
+
 @router.post("/{portfolio_id}/inspect-folder")
 def inspect_folder(portfolio_id: int, payload: FolderTask, db: Session = Depends(get_db)):
     """模型选择浏览器可读的文件编号，后端没有文件系统读取权。"""

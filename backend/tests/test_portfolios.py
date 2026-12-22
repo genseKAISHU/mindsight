@@ -1,6 +1,40 @@
 from uuid import uuid4
 
 
+def test_organize_uses_selected_snapshots_and_does_not_save(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.routers import portfolios
+    from app.llm import LLMError
+
+    saved = {"id": str(uuid4()), "kind": "note", "title": "分工", "content": "两人共同调试设备。"}
+    file = {"id": str(uuid4()), "kind": "material", "title": "main.c", "content": "串口发送", "location": "设备/main.c"}
+    doc = client.post("/api/portfolios", json={"title": "竞赛", "entries": [saved]}).json()
+    url = f"/api/portfolios/{doc['id']}/organize"
+    payload = {"revision": doc["revision"], "question": "我做了什么？", "sources": [saved, file]}
+    requests = []
+    def complete(messages):
+        requests.append(messages)
+        return "两人共同调试设备 [1]。\n\n代码显示串口发送 [2]，作者待确认。"
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=complete))
+    response = client.post(url, json=payload)
+    assert response.status_code == 200
+    assert response.json()["additional_sources"][0]["excerpt"] == "串口发送"
+    assert "设备/main.c" in requests[0][1]["content"]
+    assert client.get(f"/api/portfolios/{doc['id']}").json()["entries"] == [dict(saved, location="")]
+    assert client.post(url, json={**payload, "revision": doc["revision"] + 1}).status_code == 409
+    assert client.post(url, json={**payload, "sources": [saved, saved]}).status_code == 422
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=lambda _: "没有引用"))
+    assert client.post(url, json=payload).status_code == 502
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=lambda _: "错误引用 [3]"))
+    assert client.post(url, json=payload).status_code == 502
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=lambda _: "有依据 [1]。\n\n无依据。"))
+    assert client.post(url, json=payload).status_code == 502
+    def fail(_):
+        raise LLMError("断线")
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_complete=fail))
+    assert client.post(url, json=payload).status_code == 503
+
+
 def test_keep_personal_note_once_and_only_in_own_conversation(client):
     doc = client.post("/api/portfolios", json={"title": "竞赛"}).json()
     def ask(text):

@@ -133,6 +133,14 @@ async function discuss(question) {
   await router.push({ path: '/chat', query: { portfolio: doc.value.id, title: doc.value.title },
     state: { folderQuestion: question } })
 }
+function keepOrganized({ candidate, sources }) {
+  for (const source of sources) {
+    if (!doc.value.entries.some(entry => entry.id === source.id)) doc.value.entries.push(source)
+  }
+  const copy = JSON.parse(JSON.stringify(candidate))
+  if (!doc.value.candidates.some(item => JSON.stringify(item) === JSON.stringify(copy))) doc.value.candidates.push(copy)
+  notice.value = '草稿和来源已加入编辑区，请核对后保存档案'
+}
 </script>
 
 <template>
@@ -164,8 +172,8 @@ async function discuss(question) {
         <label>经历概况<textarea v-model="doc.overview" rows="3" maxlength="10000" placeholder="时间、团队、个人分工与成果"></textarea></label>
         <router-link v-if="doc.id" :to="{path:'/chat', query:{portfolio:doc.id, title:doc.title}}">和这份经历对话 →</router-link>
         <h2 class="group-title">笔记与材料</h2>
-        <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :entries="doc.entries"
-          @add="doc.entries.push($event); sourceIds = [$event.id]" @discuss="discuss" />
+        <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :revision="doc.revision" :entries="doc.entries"
+          @add="doc.entries.push($event); sourceIds = [$event.id]" @discuss="discuss" @organize="keepOrganized" />
         <label v-if="doc.entries.length">档案内查找<input v-model="query" type="search" @keydown.enter.prevent placeholder="输入关键词，例如：网关"></label>
         <div v-if="query.trim()" class="results">
           <button v-for="hit in matches" :key="hit.entry.id" type="button" @click="documentScroll(hit.entry.id)">

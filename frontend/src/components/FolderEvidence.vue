@@ -1,10 +1,10 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { documentFormat, evidenceKey, folderCandidates, searchFolder, sourcePath } from '../utils/folderEvidence'
 import http from '../api/http'
 
-const props = defineProps({ entries: { type: Array, required: true }, portfolioId: Number })
-const emit = defineEmits(['add', 'discuss'])
+const props = defineProps({ entries: { type: Array, required: true }, portfolioId: Number, revision: Number })
+const emit = defineEmits(['add', 'discuss', 'organize'])
 const files = shallowRef([])
 const folder = ref('')
 const query = ref('')
@@ -14,6 +14,31 @@ const phase = ref('')
 const result = shallowRef(null)
 const working = ref(false)
 const error = ref('')
+const selected = ref([])
+const draft = ref(null)
+const consent = ref(false)
+const storageError = ref('')
+const storageKey = 'mindsight-organize-v1-' + props.portfolioId
+if (props.portfolioId) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) || 'null')
+    if (saved?.version === 1) {
+      question.value = saved.question || question.value
+      trace.value = saved.trace || []
+      result.value = saved.result || null
+      selected.value = saved.selected || []
+      draft.value = saved.draft || null
+    }
+  } catch { storageError.value = '无法恢复本机暂存，请重新选择材料。' }
+}
+watch([question, trace, result, selected, draft], () => {
+  if (!props.portfolioId) return
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({ version: 1, question: question.value,
+      trace: trace.value, result: result.value, selected: selected.value, draft: draft.value }))
+    storageError.value = ''
+  } catch { storageError.value = '本机暂存失败，关闭页面后任务可能丢失。' }
+}, { deep: true })
 let controller
 const added = computed(() => new Set(props.entries.map(evidenceKey)))
 function cancel() {
@@ -96,21 +121,57 @@ function add(hit) {
   emit('add', { id: crypto.randomUUID(), kind: 'material', title: hit.title,
     location: hit.location, content: hit.content })
 }
+function toggleHit(hit, checked) {
+  if (checked) selected.value.push({ id: crypto.randomUUID(), kind: 'material', title: hit.title,
+    location: hit.location, content: hit.content })
+  else selected.value = selected.value.filter(item => evidenceKey(item) !== evidenceKey(hit))
+}
+function toggleEntry(entry, checked) {
+  if (checked) selected.value.push({ ...entry })
+  else selected.value = selected.value.filter(item => item.id !== entry.id)
+}
+async function organize() {
+  if (!consent.value || !selected.value.length || working.value) return
+  const task = new AbortController()
+  controller = task
+  working.value = true
+  error.value = ''
+  try {
+    const sources = selected.value.map(item => ({ ...item }))
+    const { data } = await http.post('/portfolios/' + props.portfolioId + '/organize', {
+      revision: props.revision, question: question.value.trim(), sources
+    }, { signal: task.signal, timeout: 240000 })
+    if (!task.signal.aborted) draft.value = { candidate: data, sources }
+  } catch (e) {
+    if (!task.signal.aborted) error.value = e.response?.data?.detail || e.message
+  } finally { if (controller === task) working.value = false }
+}
+function keepDraft() {
+  emit('organize', draft.value)
+}
+function clearTask() {
+  selected.value = []
+  draft.value = null
+  trace.value = []
+  result.value = null
+  error.value = ''
+  question.value = '我在这段经历里具体做了什么？'
+}
 onBeforeUnmount(cancel)
 </script>
 
 <template>
-  <details class="folder-evidence">
-    <summary>从本地文件夹找材料</summary>
+  <details class="folder-evidence" :open="!!draft || !!result">
+    <summary>整理学习与竞赛资料</summary>
     <p>笔记、源码和 Notebook 在浏览器中读取，PDF、Word（.docx）和 PowerPoint（.pptx）由本机服务提取文字。选中的片段可随档案保存。</p>
     <label>选择项目或比赛文件夹<input type="file" webkitdirectory multiple @change="pick"></label>
     <label>或选择文档<input type="file" multiple accept=".pdf,.docx,.pptx,.ipynb,.md,.txt,.py" @change="pick"></label>
+    <label v-if="portfolioId">整理任务
+      <input v-model="question" type="text" maxlength="2000" placeholder="例如：整理本次比赛的分工和待确认事项" @keydown.enter.prevent>
+    </label>
     <template v-if="folder">
       <p>{{ folder }} · {{ files.length }} 份可检索文件（文档最多 32 MiB，源码和笔记最多 1 MiB）</p>
       <template v-if="portfolioId && files.length">
-        <label>想从这份经历里弄清什么？
-          <input v-model="question" type="text" maxlength="2000" @input="resetSearch" @keydown.enter.prevent="inspect">
-        </label>
         <p>选材会把问题、已保存的经历概况、部分笔记和最多 120 个相对路径发给设置中的模型。文件正文在本机读取。</p>
         <button type="button" :disabled="working || !question.trim()" @click="inspect">让 Agent 找材料</button>
       </template>
@@ -139,9 +200,35 @@ onBeforeUnmount(cancel)
       <button type="button" :disabled="added.has(evidenceKey(hit))" @click="add(hit)">
         {{ added.has(evidenceKey(hit)) ? '已在档案中' : '把这段加入材料' }}
       </button>
+      <label><input type="checkbox" :checked="selected.some(item => evidenceKey(item) === evidenceKey(hit))"
+        :disabled="selected.length >= 4 && !selected.some(item => evidenceKey(item) === evidenceKey(hit))"
+        @change="toggleHit(hit, $event.target.checked)">用这段整理任务</label>
     </details>
     <button v-if="trace.length && result?.hits.some(hit => added.has(evidenceKey(hit)))"
       type="button" @click="$event.target.form.reportValidity() && emit('discuss', question.trim())">保存档案并带着问题进入对话</button>
+    <section v-if="portfolioId">
+      <h3>整理依据 · {{ selected.length }}/4</h3>
+      <p>也可选择已登记的笔记或材料；个人分工应有明确记录，源码本身无法证明作者。</p>
+      <label v-for="entry in entries" :key="entry.id" class="choice">
+        <input type="checkbox" :checked="selected.some(item => item.id === entry.id)"
+          :disabled="selected.length >= 4 && !selected.some(item => item.id === entry.id)"
+          @change="toggleEntry(entry, $event.target.checked)">{{ entry.kind === 'note' ? '笔记' : '材料' }} · {{ entry.title }}
+      </label>
+      <ul><li v-for="(item, index) in selected" :key="item.id">[{{ index + 1 }}] {{ item.location || item.title }}
+        <button type="button" @click="selected.splice(index, 1)">移除</button></li></ul>
+      <label class="choice"><input v-model="consent" type="checkbox">我确认可将任务及所选片段发送给当前模型服务；外部服务可能产生费用。</label>
+      <button type="button" :disabled="working || !consent || !selected.length || !question.trim()" @click="organize">生成整理草稿</button>
+      <button type="button" :disabled="working" @click="clearTask">清空本机任务</button>
+      <p>{{ storageError }} 任务与片段暂存在此浏览器；重新打开后可继续审阅，文件需重新选择才能再次查找。</p>
+      <div v-if="draft">
+        <label>整理草稿（请核对事实和个人归属）<textarea v-model="draft.candidate.text" rows="8" maxlength="30000"></textarea></label>
+        <details v-for="(source, i) in [draft.candidate, ...draft.candidate.additional_sources]" :key="source.source_id">
+          <summary>依据 [{{ i + 1 }}] · {{ source.source_title }}</summary><pre>{{ source.excerpt }}</pre>
+        </details>
+        <button type="button" @click="keepDraft">加入档案待保存</button>
+        <p>加入后仍需点击页面底部“保存档案”；保存时会检查档案版本。</p>
+      </div>
+    </section>
   </details>
 </template>
 
@@ -149,6 +236,7 @@ onBeforeUnmount(cancel)
 .folder-evidence { overflow-wrap:anywhere; }
 p { color:var(--ink-2); font-size:13px; }
 label { display:grid; gap:6px; margin:12px 0; }
+.choice { display:flex; align-items:center; gap:8px; }
 button, input { font:inherit; color:var(--ink); }
 button, input[type=search] { padding:6px 12px; border:1px solid var(--line); border-radius:var(--radius-md); background:var(--bg-raised); }
 button:enabled, summary { cursor:pointer; }
