@@ -181,7 +181,7 @@ def draft(portfolio_id: int, payload: DraftRequest, db: Session = Depends(get_db
             else "按情境、做法和结果整理可复用的经验。")
     rules = "只用给定资料。分工记录决定个人归属，代码和团队报告仅说明工程行为和团队成果。缺少的个人细节标为待补充。"
     if len(ids) > 1:
-        rules += "直接写正文，不加标题。每段末尾用 [1] 这样的编号标注支持这一段的来源。可以仅引用确实相关的资料。"
+        rules += "直接写正文，不加标题。每段末尾用 [1] 这样的编号标注支持这一段的来源。可以仅引用确实相关的资料。只把有明确分工记录的工作写入简历句。技术片段如需说明，另起一段以“工程材料显示”开头；注释或不完整片段不能证明功能已经完成。"
     evidence = [{"编号": i, "标题": src.source_title, "原文": src.excerpt} for i, src in enumerate(sources, 1)]
     messages = [{"role": "system", "content": task + rules},
                 {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
