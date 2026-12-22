@@ -36,13 +36,20 @@ def test_compatible_authentication_failure_and_timeout_are_reported(monkeypatch)
         provider.chat_complete([{"role": "user", "content": "hello"}])
 
 
-@pytest.mark.parametrize("address", ["localhost:1234/v1", "http://", "ftp://example.com", "https://host/v1?key=value", "http://["])
+@pytest.mark.parametrize("address", ["localhost:1234/v1", "http://", "ftp://example.com", "https://host/v1#fragment", "http://["])
 def test_invalid_compatible_endpoint_is_reported(address):
     from app.llm import LLMError
     from app.llm.openai_compat import OpenAICompatProvider
     provider = OpenAICompatProvider(base_url=address, api_key="synthetic", model="test")
     with pytest.raises(LLMError, match="接口地址无效"):
         provider.chat_complete([{"role": "user", "content": "hello"}])
+
+
+def test_compatible_base_query_stays_after_endpoint():
+    from app.llm.openai_compat import OpenAICompatProvider
+    provider = OpenAICompatProvider(base_url="https://example.test/v1?api-version=1", api_key="synthetic", model="test")
+    assert provider._chat_url() == "https://example.test/v1/chat/completions?api-version=1"
+    assert provider._embed_url() == "https://example.test/v1/embeddings?api-version=1"
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -56,20 +56,22 @@ class OpenAICompatProvider(LLMProvider):
             raise LLMError("OPENAI_BASE_URL 未配置，无法使用 openai_compat provider")
         try:
             address = urlsplit(self.base_url)
-            if address.scheme not in ("http", "https") or not address.hostname or address.query or address.fragment:
+            if address.scheme not in ("http", "https") or not address.hostname or address.fragment:
                 raise ValueError
             if address.username or address.password:
                 raise ValueError
             address.port
         except ValueError as exc:
             raise LLMError("模型接口地址无效，请填写完整的 HTTP 或 HTTPS 地址") from exc
-        return self.base_url.rstrip("/")
+        return address
 
     def _chat_url(self) -> str:
-        return self._base() + "/chat/completions"
+        address = self._base()
+        return urlunsplit((address.scheme, address.netloc, address.path.rstrip("/") + "/chat/completions", address.query, ""))
 
     def _embed_url(self) -> str:
-        return self._base() + "/embeddings"
+        address = self._base()
+        return urlunsplit((address.scheme, address.netloc, address.path.rstrip("/") + "/embeddings", address.query, ""))
 
     # ---------- 对话 ----------
 
