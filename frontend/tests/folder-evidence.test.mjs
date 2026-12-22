@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { folderCandidates, searchFolder } from '../src/utils/folderEvidence.js'
+import { evidenceKey, folderCandidates, searchFolder } from '../src/utils/folderEvidence.js'
 
 function file(path, bytes) {
   const data = Buffer.from(bytes)
@@ -45,6 +45,13 @@ test('Notebook 搜索单元格源码并保留单元格编号', async () => {
   assert.match(result.hits[0].content, /第 2 个单元格（代码）/)
   assert.match(result.hits[0].content, /weights -= learning_rate/)
   assert.doesNotMatch(result.hits[0].content, /不应收录的输出/)
+})
+
+test('保存后的正文首尾空白变化不会让同一片段变成新材料', () => {
+  const found = { location: '课程/练习.ipynb', content: '第 2 个单元格\nprint(1)\n' }
+  const saved = { ...found, content: found.content.trim() }
+  assert.equal(evidenceKey(found), evidenceKey(saved))
+  assert.notEqual(evidenceKey(found), evidenceKey({ ...saved, content: '另一段原文' }))
 })
 
 test('停止后不再返回旧查询，较长片段适合档案对话的实际引用长度', async () => {

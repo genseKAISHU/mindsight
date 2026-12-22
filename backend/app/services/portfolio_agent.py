@@ -116,10 +116,12 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
             yield _sse_frame({"type": "tool", "name": "read_sources", "summary": origin + " · " + e["title"]})
         if citations:
             evidence = "\n".join(f"[{i}] {c['title']}\n{c['content']}" for i, c in enumerate(citations, 1))
-            messages = [{"role": "system", "content": "你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。"
-                         "每项事实注明[编号]。有关个人贡献的问题要分清本人、共同负责与队友工作。工程代码能证明模块存在，不能证明作者。"
-                         "共同负责的事项只列在共同分工中。源码中的函数只用来说明工程行为。"
-                         "逐份回答用户点名的文件能说明什么，并注明对应编号。资料不足时说明缺少什么并提出具体问题。回答在250字内。"},
+            instructions = ("你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。每项事实注明[编号]。"
+                            "逐份回答用户点名的文件能说明什么，并注明对应编号。资料不足时说明缺少什么并提出具体问题。"
+                            "仅有文件路径或标题的记录只能证明材料被登记，不能推断其正文内容。回答在250字内。")
+            if contribution:
+                instructions += "分清本人、共同负责与队友工作。工程代码能证明模块存在，不能证明作者。"
+            messages = [{"role": "system", "content": instructions},
                         *history[-6:], {"role": "user", "content": f"档案：{title}\n资料：\n{evidence}\n问题：{question}"}]
             answer = llm.chat_complete(messages).strip()
             if not answer:

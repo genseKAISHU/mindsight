@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { documentFormat, folderCandidates, searchFolder, sourcePath } from '../utils/folderEvidence'
+import { documentFormat, evidenceKey, folderCandidates, searchFolder, sourcePath } from '../utils/folderEvidence'
 import http from '../api/http'
 
 const props = defineProps({ entries: { type: Array, required: true }, portfolioId: Number })
@@ -15,7 +15,7 @@ const result = shallowRef(null)
 const working = ref(false)
 const error = ref('')
 let controller
-const added = computed(() => new Set(props.entries.map(entry => entry.location + '\n' + entry.content)))
+const added = computed(() => new Set(props.entries.map(evidenceKey)))
 function cancel() {
   controller?.abort()
   working.value = false
@@ -136,11 +136,11 @@ onBeforeUnmount(cancel)
     <details v-for="hit in result?.hits" :key="hit.location">
       <summary>{{ hit.location }}</summary>
       <pre>{{ hit.content }}</pre>
-      <button type="button" :disabled="added.has(hit.location + '\n' + hit.content)" @click="add(hit)">
-        {{ added.has(hit.location + '\n' + hit.content) ? '已在档案中' : '把这段加入材料' }}
+      <button type="button" :disabled="added.has(evidenceKey(hit))" @click="add(hit)">
+        {{ added.has(evidenceKey(hit)) ? '已在档案中' : '把这段加入材料' }}
       </button>
     </details>
-    <button v-if="trace.length && result?.hits.some(hit => added.has(hit.location + '\n' + hit.content))"
+    <button v-if="trace.length && result?.hits.some(hit => added.has(evidenceKey(hit)))"
       type="button" @click="$event.target.form.reportValidity() && emit('discuss', question.trim())">保存档案并带着问题进入对话</button>
   </details>
 </template>

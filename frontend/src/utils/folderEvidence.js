@@ -6,6 +6,7 @@ const scanBudget = 32 * maxFileBytes
 export const documentFormat = name => name.match(/\.(pdf|docx|pptx)$/i)?.[1].toLowerCase()
 
 export const sourcePath = file => file.webkitRelativePath || file.name
+export const evidenceKey = entry => entry.location.trim() + '\n' + entry.content.trim()
 
 export function folderCandidates(files) {
   return Array.from(files).filter(file => {
