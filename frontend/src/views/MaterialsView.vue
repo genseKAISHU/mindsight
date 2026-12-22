@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import http from '../api/http'
+import { loadMaterials } from '../utils/materials'
 
 const archives = ref([])
 const selected = ref('')
@@ -20,15 +21,9 @@ async function load() {
   failed.value = []
   try {
     archives.value = (await http.get('/portfolios')).data
-    const results = await Promise.allSettled(archives.value.map(item => http.get('/portfolios/' + item.id)))
-    entries.value = results.flatMap((result, index) => {
-      if (result.status === 'rejected') {
-        failed.value.push(archives.value[index].title)
-        return []
-      }
-      const archive = result.value.data
-      return archive.entries.map(entry => ({ ...entry, portfolioId: archive.id, portfolioTitle: archive.title }))
-    })
+    const result = await loadMaterials(archives.value, id => http.get('/portfolios/' + id))
+    entries.value = result.entries
+    failed.value = result.failed
   } catch (e) {
     error.value = e.message
   } finally {

@@ -214,6 +214,42 @@ def test_course_question_uses_saved_notebook_and_note(client, db, monkeypatch):
     assert "第 2 个单元格" in message["citations"][1]["content"]
 
 
+def test_course_empty_and_model_unavailable(client, db, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from app.llm import LLMError
+    from app.services import portfolio_agent
+
+    empty = client.post("/api/portfolios", json={"title": "空课程", "categories": ["course"]}).json()
+    turn = client.post("/api/chat", json={"portfolio_id": empty["id"], "question": "课程讲了什么？"}).json()
+    response = client.get(f"/api/chat/{turn['conversation_id']}/stream")
+    assert "还没有可引用的材料" in response.text
+    doc = client.post("/api/portfolios", json={"title": "课程", "categories": ["course"],
+        "entries": [{"id": str(uuid4()), "kind": "note", "title": "笔记", "content": "课程记录"}]}).json()
+    turn = client.post("/api/chat", json={"portfolio_id": doc["id"], "question": "讲了什么？"}).json()
+    def unavailable(*args, **kwargs):
+        raise LLMError("模型服务不可用")
+    monkeypatch.setattr(portfolio_agent, "get_llm",
+                        lambda: SimpleNamespace(supports_tools=True, chat_raw=unavailable))
+    response = client.get(f"/api/chat/{turn['conversation_id']}/stream")
+    assert "模型服务不可用" in response.text
+    db.rollback()
+    messages = client.get(f"/api/conversations/{turn['conversation_id']}").json()["messages"]
+    assert [message["role"] for message in messages] == ["user"]
+
+
+def test_course_model_without_tools_does_not_claim_archive_empty(client, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from app.services import portfolio_agent
+    doc = client.post("/api/portfolios", json={"title": "课程", "entries": [
+        {"id": str(uuid4()), "kind": "note", "title": "笔记", "content": "课程记录"}]}).json()
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: SimpleNamespace(supports_tools=False))
+    turn = client.post("/api/chat", json={"portfolio_id": doc["id"], "question": "讲了什么？"}).json()
+    response = client.get(f"/api/chat/{turn['conversation_id']}/stream")
+    assert "模型未能选出有效来源" in response.text
+
+
 def test_named_file_keeps_excerpts_and_avoids_unrelated_namesakes():
     from app.services.portfolio_agent import named_files
 
