@@ -20,6 +20,22 @@ def test_compatible_tool_results_require_call_identity():
         OpenAICompatProvider._wire_messages([{"role": "tool", "content": "{}"}])
 
 
+def test_compatible_authentication_failure_and_timeout_are_reported(monkeypatch):
+    import httpx
+    from app.llm import LLMError
+    from app.llm.openai_compat import OpenAICompatProvider
+
+    provider = OpenAICompatProvider(base_url="http://127.0.0.1/v1", api_key="synthetic", model="test")
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(401, request=httpx.Request("POST", "http://localhost")))
+    with pytest.raises(LLMError, match="401"):
+        provider.chat_complete([{"role": "user", "content": "hello"}])
+    def timeout(*args, **kwargs):
+        raise httpx.TimeoutException("timeout")
+    monkeypatch.setattr(httpx, "post", timeout)
+    with pytest.raises(LLMError, match="无法连接"):
+        provider.chat_complete([{"role": "user", "content": "hello"}])
+
+
 @pytest.fixture
 def model_gateway():
     requests = []
