@@ -75,7 +75,7 @@ async function search() {
   }
 }
 async function inspect() {
-  if (working.value || !question.value.trim()) return
+  if (working.value || !question.value.trim() || !consent.value) return
   resetSearch()
   const task = new AbortController()
   controller = task
@@ -87,30 +87,41 @@ async function inspect() {
     const catalog = names.sort((a, b) => priority(a) - priority(b)
       || sourcePath(a).split('/').length - sourcePath(b).split('/').length
       || sourcePath(a).localeCompare(sourcePath(b))).slice(0, 120)
-    phase.value = '正在按问题选择文件…'
-    const { data } = await http.post('/portfolios/' + props.portfolioId + '/inspect-folder', {
-      question: question.value.trim(), paths: catalog.map(sourcePath)
-    }, { signal: task.signal, timeout: 180000 })
-    task.signal.throwIfAborted()
-    trace.value = [`已向模型提供 ${catalog.length} / ${files.value.length} 个候选路径`]
+    trace.value = [`本轮目录包含 ${catalog.length} / ${files.value.length} 个候选路径`]
     const hits = []
-    let unreadable = 0
-    for (const { number, keyword } of data.files) {
-      const file = catalog[number - 1]
-      phase.value = '正在本机读取 ' + file.name
-      let read = await searchFolder([file], keyword, task.signal, { bodyOnly: true, previewStart: !keyword, previewDocumentOnMiss: true })
-      let reason = keyword ? '检索 ' + keyword : '查看文件开头'
-      if (read.hits[0]?.previewedOnMiss) reason += '，未命中，查看首段文字'
-      if (keyword && !read.total && !read.unreadable) {
-        read = await searchFolder([file], '', task.signal, { previewStart: true })
-        reason += '，未命中，查看开头'
+    const attempted = new Set()
+    let unreadable = 0, scanned = 0
+    for (let round = 0; round < 2; round++) {
+      const remaining = catalog.filter(file => !attempted.has(sourcePath(file)))
+      if (!remaining.length || (round && !hits.length)) break
+      phase.value = round ? '正在根据已读片段补充选材…' : '正在按问题选择文件…'
+      const { data } = await http.post('/portfolios/' + props.portfolioId + '/inspect-folder', {
+        question: question.value.trim(), paths: remaining.map(sourcePath), limit: 2,
+        observed: hits.map(hit => ({ path: hit.location, excerpt: hit.content }))
+      }, { signal: task.signal, timeout: 180000 })
+      task.signal.throwIfAborted()
+      trace.value.push(`第 ${round + 1} 轮选中 ${data.files.length} 份文件`)
+      for (const { number, keyword } of data.files) {
+        const file = remaining[number - 1]
+        if (!file) continue
+        attempted.add(sourcePath(file))
+        phase.value = '正在本机读取 ' + file.name
+        let read = await searchFolder([file], keyword, task.signal, { bodyOnly: true, previewStart: !keyword, previewDocumentOnMiss: true })
+        let reason = keyword ? '检索 ' + keyword : '查看文件开头'
+        if (read.hits[0]?.previewedOnMiss) reason += '，未命中，查看首段文字'
+        if (keyword && !read.total && !read.unreadable) {
+          read = await searchFolder([file], '', task.signal, { previewStart: true })
+          reason += '，未命中，查看开头'
+        }
+        unreadable += read.unreadable
+        scanned += read.scanned
+        hits.push(...read.hits)
+        trace.value.push(read.errors[0] || sourcePath(file) + ' · ' + reason + (read.hits.length ? ' · 已读取' : ' · 无可用片段'))
+        result.value = { hits: [...hits], total: hits.length, scanned, unreadable, pending: 0 }
       }
-      unreadable += read.unreadable
-      hits.push(...read.hits)
-      trace.value.push(read.errors[0] || sourcePath(file) + ' · ' + reason)
     }
     task.signal.throwIfAborted()
-    result.value = { hits, total: hits.length, scanned: data.files.length - unreadable, unreadable, pending: 0 }
+    result.value = { hits, total: hits.length, scanned, unreadable, pending: 0 }
   } catch (e) {
     if (!task.signal.aborted) error.value = e.message
   } finally {
@@ -169,11 +180,12 @@ onBeforeUnmount(cancel)
     <label v-if="portfolioId">整理任务
       <input v-model="question" type="text" maxlength="2000" placeholder="例如：整理本次比赛的分工和待确认事项" @keydown.enter.prevent>
     </label>
+    <label v-if="portfolioId" class="choice"><input v-model="consent" type="checkbox">我确认可将任务、档案概况和笔记、候选路径及读取的片段发送给当前模型服务；外部服务可能产生费用。</label>
     <template v-if="folder">
       <p>{{ folder }} · {{ files.length }} 份可检索文件（文档最多 32 MiB，源码和笔记最多 1 MiB）</p>
       <template v-if="portfolioId && files.length">
-        <p>选材会把问题、已保存的经历概况、部分笔记和最多 120 个相对路径发给设置中的模型。文件正文在本机读取。</p>
-        <button type="button" :disabled="working || !question.trim()" @click="inspect">让 Agent 找材料</button>
+        <p>选材会把问题、已保存的经历概况、部分笔记、最多 120 个相对路径及第一轮读取的片段发给设置中的模型。文件在本机读取。</p>
+        <button type="button" :disabled="working || !question.trim() || !consent" @click="inspect">让 Agent 找材料</button>
       </template>
       <p v-else-if="files.length">保存经历后，可以让 Agent 按问题选材。</p>
       <label v-if="files.length">在文件路径和正文中查找
@@ -216,7 +228,6 @@ onBeforeUnmount(cancel)
       </label>
       <ul><li v-for="(item, index) in selected" :key="item.id">[{{ index + 1 }}] {{ item.location || item.title }}
         <button type="button" @click="selected.splice(index, 1)">移除</button></li></ul>
-      <label class="choice"><input v-model="consent" type="checkbox">我确认可将任务及所选片段发送给当前模型服务；外部服务可能产生费用。</label>
       <button type="button" :disabled="working || !consent || !selected.length || !question.trim()" @click="organize">生成整理草稿</button>
       <button type="button" :disabled="working" @click="clearTask">清空本机任务</button>
       <p>{{ storageError }} 任务与片段暂存在此浏览器；重新打开后可继续审阅，文件需重新选择才能再次查找。</p>

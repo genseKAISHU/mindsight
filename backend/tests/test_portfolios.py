@@ -64,6 +64,23 @@ def test_folder_plan_respects_numbered_catalog(client, monkeypatch):
     assert response.json() == {"files": [{"number": 1, "keyword": "UART"}]}
 
 
+def test_folder_second_round_uses_observed_content_and_allows_no_more_files(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.routers import portfolios
+    doc = client.post("/api/portfolios", json={"title": "课程"}).json()
+    captured = []
+    def select(messages, **_):
+        captured.append(messages)
+        return {"tool_calls": []}
+    monkeypatch.setattr(portfolios, "get_llm", lambda: SimpleNamespace(chat_raw=select))
+    payload = {"question": "复习", "paths": ["讲义.pdf"], "limit": 2,
+               "observed": [{"path": "实验.ipynb", "excerpt": "学习率影响参数更新"}]}
+    response = client.post(f"/api/portfolios/{doc['id']}/inspect-folder", json=payload)
+    assert response.status_code == 200 and response.json() == {"files": []}
+    assert "学习率影响参数更新" in captured[0][1]["content"]
+    assert client.post(f"/api/portfolios/{doc['id']}/inspect-folder", json={**payload, "limit": 5}).status_code == 422
+
+
 def test_portfolio_workflow(client):
     source = {"id": str(uuid4()), "kind": "note", "title": "调试复盘", "content": "我负责设备联调。"}
     material = {"id": str(uuid4()), "kind": "material", "title": "源码", "content": "决赛版本", "location": "D:/robot"}
