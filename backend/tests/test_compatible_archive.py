@@ -9,6 +9,17 @@ from app import config, llm
 from app.services import settings_service
 
 
+def test_compatible_tool_results_require_call_identity():
+    from app.llm import LLMError
+    from app.llm.openai_compat import OpenAICompatProvider
+
+    messages = [{"role": "tool", "tool_call_id": "call_1", "name": "get_stats", "content": "{}"}]
+    assert OpenAICompatProvider._wire_messages(messages) == [
+        {"role": "tool", "tool_call_id": "call_1", "content": "{}"}]
+    with pytest.raises(LLMError):
+        OpenAICompatProvider._wire_messages([{"role": "tool", "content": "{}"}])
+
+
 @pytest.fixture
 def model_gateway():
     requests = []

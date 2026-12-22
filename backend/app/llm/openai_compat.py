@@ -23,6 +23,20 @@ class OpenAICompatProvider(LLMProvider):
 
     supports_tools = True
 
+    @staticmethod
+    def _wire_messages(messages):
+        """把内部工具结果转换为 Chat Completions 消息。"""
+        wire = []
+        for message in messages:
+            if message.get("role") == "tool":
+                call_id = message.get("tool_call_id")
+                if not isinstance(call_id, str) or not call_id:
+                    raise LLMError("工具结果缺少调用编号，无法继续模型请求")
+                wire.append({"role": "tool", "tool_call_id": call_id, "content": message["content"]})
+            else:
+                wire.append(message)
+        return wire
+
     def __init__(self, *, base_url=None, api_key=None, model=None, timeout=CHAT_TIMEOUT):
         self.base_url = config.OPENAI_BASE_URL if base_url is None else base_url
         self.api_key = config.OPENAI_API_KEY if api_key is None else api_key
@@ -86,7 +100,7 @@ class OpenAICompatProvider(LLMProvider):
 
     def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """请求文本或档案工具选择。工具只由心知执行。"""
-        payload = {"model": self.model, "messages": messages, "stream": False}
+        payload = {"model": self.model, "messages": self._wire_messages(messages), "stream": False}
         if tools:
             payload["tools"] = tools
         try:
