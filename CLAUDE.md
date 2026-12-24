@@ -28,7 +28,7 @@ bishe/
 
 ## 铁律（违反任何一条 = 交付不合格）
 
-1. 开工先读：`docs/PROJECT.md` → `docs/ARCHITECTURE.md` → `docs/TASKS.md` → 本模块的 `docs/MODULES/Mx-*.md`。
+1. 开工先读 `docs/PROJECT.md` 和 `docs/TASKS.md`，再查 `docs/ARCHITECTURE.md` 及 `docs/MODULES/` 中与改动有关的章节。交接和审计材料按需查阅。
 2. 按 TASKS.md 的当前方向连续推进。一次改动聚焦一条用户路径。
 3. 兼容已有数据与调用方，新增契约同步到 ARCHITECTURE.md。不可逆操作、外传资料或付费调用先取得授权。
 4. 验证改动影响的真实路径，已出现的故障补针对性回归。

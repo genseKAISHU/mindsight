@@ -2,14 +2,14 @@
 
 面向大学学习与实践的本地经历档案。按经历保存长笔记、源码位置和材料说明，选取原文整理经验与简历草稿。产品范围见 [PROJECT.md](docs/PROJECT.md)，阶段计划见 [TASKS.md](docs/TASKS.md)。
 
-技术栈:FastAPI + SQLAlchemy 2.0 + MySQL 8(FULLTEXT ngram)+ Chroma;Vue3 + Vite + Element Plus + ECharts;LLM 走统一抽象层(默认 Ollama 本地模型,无 Ollama 时 MOCK 兜底)。
+后端使用 FastAPI、SQLAlchemy、MySQL 8 和 Chroma，前端使用 Vue 3、Vite、Element Plus 和 ECharts。默认模型服务是 Ollama。无本地模型时可手动选择 Mock。
 
 ## 目录结构
 
 ```
 backend/     # FastAPI 应用(app/models、routers、services、llm、constants、tests)
-frontend/    # Vue3 + Vite(七页:今日/时间流/搜索/对话/漫步/洞察/设置)
-docs/        # 所有规范与 spec(唯一事实来源)
+frontend/    # Vue 页面、组件和前端测试
+docs/        # 产品边界、阶段看板、架构契约和历史记录
 ```
 
 ## 启动步骤
@@ -20,6 +20,7 @@ docs/        # 所有规范与 spec(唯一事实来源)
 
 ```sql
 CREATE DATABASE mindsight DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE DATABASE mindsight_test DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 ```
 
 ### 2. 后端
@@ -47,6 +48,8 @@ npm run dev
 
 ### 4. 演示数据(可选)
 
+请在专用演示库运行这些命令。`--wipe` 会清除库中的现有卡片及相关记录。
+
 ```powershell
 cd backend
 python scripts/seed_demo.py --wipe   # 生成约两个月、200± 张真实感卡片并重建向量索引
@@ -58,6 +61,8 @@ python scripts/seed_long_knowledge.py            # 幂等追加知识卡并同�
 
 ### 5. 测试
 
+后端测试会重建 `mindsight_test` 中的项目表，启动测试前请确认它是专用测试库。
+
 ```powershell
 cd backend
 pytest
@@ -68,6 +73,7 @@ pytest
 | 路由 | 页面 | 亮点 |
 |---|---|---|
 | / | 经历档案 | 长笔记、材料查找、带来源快照的经验与简历草稿 |
+| /materials | 学习资料 | 跨经历查找、创建课程、打开来源与课程问答 |
 | /today | 今日 | 时段问候、快速录入(八色情绪色板 + AI 自动标注)、知识卡 Markdown/富文本预览切换、时间浪旧卡回顾 |
 | /timeline | 时间流 | 按日分组、类型/标签过滤、无限滚动、行内编辑(玻璃模态) |
 | /search | 搜索 | MySQL ngram 全文检索、关键词高亮、热门标签 |
@@ -80,8 +86,4 @@ pytest
 
 双主题:左下角 ☀ / ◐ / ☾ 一键切换「纸墨·晨间手帐」浅色与「暗夜·星图」深色(星网画布:视差星点/流星/墨尘/纸纹),支持跟随系统并记忆偏好。侧栏标签可**拖拽到卡片上直接打标签**;心情卡不选情绪时由本地模型在后台自动标注(约 1 分钟,不阻塞录入)。
 
-## 约定
-
-- 代码注释 / docstring / 文档用中文,标识符用英文小写下划线。
-- 一次只做 `docs/TASKS.md` 中状态为 doing 的任务。
-- 数据模型与 API 契约以 `docs/ARCHITECTURE.md` 为准,偏离需人类确认。
+工程约定见 [CLAUDE.md](CLAUDE.md)，备份与恢复见 [本机运维](docs/BOOTSTRAP.md)。

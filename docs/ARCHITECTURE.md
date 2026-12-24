@@ -9,7 +9,7 @@
 ## 卡片链路架构
 
 ```text
-Vue3 前端（录入/时间流/搜索/对话 4 页）
+Vue3 前端（录入、时间流、搜索和对话）
    │  HTTP / SSE（axios + fetch）
 FastAPI 后端（routers → services → models）
    ├── MySQL 8（卡片/标签/双链，FULLTEXT ngram 全文索引）
@@ -17,9 +17,9 @@ FastAPI 后端（routers → services → models）
    └── llm 抽象层（Ollama | openai_compat | mock，由 .env 决定）
 ```
 
-## 数据模型（v0 只需要前 4 张表，其余 M4+ 再建）
+## 卡片链路数据模型
 
-| 表 | 字段（v0） | 说明 |
+| 表 | 主要字段 | 说明 |
 |---|---|---|
 | Card | id, type('note'/'mood'), content, mood(可选), category(可选), created_at, updated_at | 心情卡/知识卡共用；mood 为心情卡情绪标签；category 为大学生活归档分类（course/competition/project/other） |
 | Tag | id, name(unique) | 标签 |
@@ -28,9 +28,9 @@ FastAPI 后端（routers → services → models）
 | Conversation / Message | （M3 建） | 会话与消息，Message 含 citations JSON |
 | Setting / InsightReport | （M4+ 建） | 配置、洞察报告 |
 
-## API 契约（v0）
+## 通用约定与卡片链路接口
 
-统一前缀 `/api`；错误格式 `{"detail": "中文提示"}`；列表分页参数 `page`、`page_size`，返回 `{"items": [], "total": n}`。
+业务接口统一使用 `/api` 前缀。显式业务错误通常返回 `{"detail": "中文提示"}`，请求校验错误沿用 FastAPI 的 422 结构。分页接口使用 `page`、`page_size`，返回 `{"items": [], "total": n}`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -53,14 +53,13 @@ FastAPI 后端（routers → services → models）
 
 - `get_llm()`：返回统一接口 `chat(messages) -> iterator[str]`（流式）与 `chat_complete(messages) -> str`。
 - `embed_texts(list[str]) -> list[list[float]]`：向量化。
-- Provider：`ollama`（默认，模型 `my-qwen-test`＝本地 GGUF Qwen3.5-4B Q4_K_M 量化版，base_url=http://localhost:11434）；`openai_compat`（.env 配 base_url/api_key/model，以后接 DeepSeek/Qwen/GLM）；`mock`（固定回声，测试与无模型环境）。
+- Provider 类型为 `ollama`、`openai_compat` 和 `mock`。默认使用 Ollama。OpenAI 兼容接口需要配置地址、密钥和模型名，能力随服务商和模型而异。Mock 提供固定回声，供测试和无模型环境主动选用。
 - 配置全部来自 `.env`（键：LLM_PROVIDER / OLLAMA_BASE_URL / OLLAMA_MODEL / OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL）。
 
 ## 检索方案
 
 - **全文**：MySQL 8 `FULLTEXT` 索引 + `ngram` 解析器（`WITH PARSER ngram`，默认二元切分，中文友好、无需分词库；`ngram_token_size` 可调）。对 `Card.content` 建全文索引，查询用 `MATCH ... AGAINST`。
-- **向量**：Chroma PersistentClient（本地目录 `backend/chroma_data/`），collection `cards`；v0 embedding 用 Chroma 默认模型（零配置），M4 升级 Ollama bge-m3。
-- v0 两者独立，不做融合重排（M9 引入）。
+- **向量**：卡片向量由 `app.llm.embed_texts` 生成，Chroma 保存及查询。Ollama 的默认向量模型为 `bge-m3`。卡片搜索页和卡片向量问答分别使用全文和向量检索。
 
 ## RAG 问答链路（M3）
 
@@ -69,21 +68,7 @@ FastAPI 后端（routers → services → models）
 → LLM 流式生成 → SSE 逐段下发 → 结束帧携带 citations JSON → 前端渲染引用角标
 ```
 
-## 前端页面（v0）
-
-| 路由 | 页面 | 依赖组件 |
-|---|---|---|
-| /today | 录入页（心情卡/知识卡切换、标签输入） | Element Plus Form/Input/Tag |
-| /timeline | 时间流（卡片列表、分页） | el-card |
-| /search | 搜索页（关键词 + 标签过滤） | el-input + el-select |
-| /chat | 对话页（会话列表 + 流式气泡 + 引用角标） | 自研消息列表 |
-
-## 环境与启动
-
-- 数据库：小皮面板（phpStudy）启动 MySQL 8；建库 `mindsight`（utf8mb4）；连接串放 `.env`：`DB_URL=mysql+pymysql://root:密码@127.0.0.1:3306/mindsight?charset=utf8mb4`
-- 后端：`conda activate bishe` → `cd backend` → `uvicorn app.main:app --reload`（默认 http://127.0.0.1:8000，/docs 可见 API 文档）
-- 前端：`cd frontend` → `npm run dev`（Vite 代理 /api → 127.0.0.1:8000）
-- `chroma_data/` 目录与 `.env` 加入 .gitignore
+页面入口与启动步骤见 [README](../README.md)，备份与恢复见 [本机运维](BOOTSTRAP.md)。
 
 ## 经历档案
 
@@ -105,7 +90,7 @@ POST /api/chat 可带 portfolio_id 创建档案会话。会话持久保存档案
 
 ### 目录取材与本人补记
 
-经历编辑页通过 POST /api/portfolios/{id}/inspect-folder 提交问题及至多 120 个相对路径。模型结合已存档的概况与笔记选择至多四个编号和正文关键词，浏览器在本次选定的目录中读取片段。页面展示读取轨迹，由用户决定哪些片段保存进经历，再带着问题进入对话。
+POST /api/portfolios/{id}/inspect-folder 接受问题、最多 120 个候选相对路径、可选的 `observed`（最多四条已读路径与片段）和 `limit`（1–4，默认 4）。接口只返回当前候选表内的编号和关键词，文件由浏览器读取。当前页面每轮传入 `limit: 2`，补查时提交已读片段和剩余候选。
 
 本机页面可通过 POST /api/materials/text?fmt=pdf|docx|pptx 发送单份文档的二进制内容，服务在内存中提取带页码、正文段落序号或幻灯片序号的文字。单份最大 32 MiB。浏览器选择匹配片段，沿用材料条目保存。扫描图片、密码保护的 PDF、旧式 DOC/PPT 和压缩包内文件需要先自行转换或解压。
 
