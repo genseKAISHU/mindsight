@@ -72,7 +72,7 @@ FastAPI 后端（routers → services → models）
 
 ## 本机结构化备份
 
-`POST /api/settings/backup/download` 返回完整的 JSON v1 下载。`POST /api/settings/backup/check` 上传 JSON 字节（`application/octet-stream`），只返回版本、生成时间、各表数量、原件迁移清单和文件指纹。`POST /api/settings/backup/restore?database=...&fingerprint=...` 重新接收同一文件，校验指纹后恢复，返回目标库与实际数量。网页文件上限为 64 MiB。接口使用 `X-MindSight-Local: backup`，检查本机连接、Host 及请求来源。Vite 对这一组接口保留原 Host。运行时仅面向回环，不能将备份路由转发到公开网关。
+`POST /api/settings/backup/download` 返回完整的 JSON v2 下载。v2 新增档案的最近移除记录，读取 v1 时按空列表恢复。`POST /api/settings/backup/check` 上传 JSON 字节（`application/octet-stream`），只返回版本、生成时间、各表数量、活动材料迁移清单和文件指纹。`POST /api/settings/backup/restore?database=...&fingerprint=...` 重新接收同一文件，校验指纹后恢复，返回目标库与实际数量。网页文件上限为 64 MiB。接口使用 `X-MindSight-Local: backup`，检查本机连接、Host 及请求来源。Vite 对这一组接口保留原 Host。运行时仅面向回环，不能将备份路由转发到公开网关。
 
 网页与命令行从现有连接配置派生独立的本机恢复库，拒绝当前库。每个恢复库持有独占锁，检查目标为空和表为 InnoDB，再在同一事务写入并核对数量。建表发生在写入事务之前，失败后可能留下空表。恢复读写不修改当前应用配置或向量库。
 
@@ -85,6 +85,8 @@ GET /api/portfolios 返回目录，POST 创建；GET /api/portfolios/{id} 返回
 M10 在 portfolio 增加可空 JSON 列 candidates。每条候选表述保存可编辑文本、用途、来源条目 UUID、生成时标题、正文快照（最多 8000 字）和档案版本。档案 ID 由所属记录确定。旧客户端未提交 candidates 时保留已有候选。旧 draft 为独立自由文本。档案内查找使用当前已载入条目的标题、内容和位置，无额外 API 请求。
 
 `POST /api/portfolios/{id}/markdown` 按已保存的 `revision` 和用户选择的概况、来源 UUID、候选序号、手写草稿与路径选项生成 `{markdown}`。版本过期返回 409。浏览器下载前再次核对文本与预览一致。草稿带其存档依据；路径选项默认关闭，只处理单独登记的位置和可识别的摘录位置行，其他正文按原文保留。此接口只读，无模型调用。
+
+`POST /api/portfolios/{id}/entries/{source_id}/remove` 和 `/restore` 接受 `{revision}`，在同一个条件更新里修改活动条目、最近移除记录和档案版本。整份 PUT 省略旧条目时也保存原记录；已移除 UUID 只能通过恢复操作回到活动列表。`GET .../entries/{source_id}/status` 返回 `active`、`removed` 或 `missing`，供旧对话显示来源位置。恢复使用原 UUID 和完整条目，历史引用和其他笔记的后续编辑继续保留。最近移除容量为每档案 8 MiB；超限拒绝本次移除。
 
 `PATCH /api/portfolios/{id}/source-locations` 接受 `revision` 和 `changes`，后者是材料 UUID 到 `{root, path}` 的映射，单次最多 500 条。路径是浏览器所选目录名称和文件相对路径，拒绝 `..`、驱动器名及反斜杠。仅更新已登记文件位置的本档案材料，在 `entries` JSON 保存可选的 `current_location`。旧位置、UUID、摘录和历史引用均保留。常规档案保存会保留旧位置未变的定位记录。备份沿用已有格式，当前定位随条目恢复；再次读取原件需要重新选择目录。
 

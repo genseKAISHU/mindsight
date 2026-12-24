@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.database import engine
 from app.main import app
-from app.services.database_backup import restore, snapshot, write_backup
+from app.services.database_backup import restore, snapshot, validate_rows, write_backup
 
 
 @pytest.fixture
@@ -56,6 +56,15 @@ def test_database_backup_roundtrip_and_rollback(client, tmp_path, restore_target
     assert snapshot(restore_target) == data
 
 
+def test_restore_legacy_v1_into_current_schema(client, restore_target):
+    assert client.post("/api/portfolios", json={"title": "旧版经历"}).status_code == 201
+    document = snapshot(engine)
+    document["version"] = 1
+    document["tables"]["portfolio"][0].pop("removed_entries")
+    assert restore(restore_target, document)["portfolio"] == 1
+    assert snapshot(restore_target)["tables"]["portfolio"][0]["removed_entries"] == []
+
+
 def test_local_backup_download_check_restore(client, restore_target):
     def material(title, location):
         return {"id": str(uuid4()), "kind": "material", "title": title,
@@ -72,7 +81,16 @@ def test_local_backup_download_check_restore(client, restore_target):
         "changes": {portfolio["entries"][0]["id"]: {"root": "新课程目录", "path": "a.ipynb"}},
     })
     assert linked.status_code == 200
+    removed = client.post(f"/api/portfolios/{portfolio['id']}/entries/{portfolio['entries'][-1]['id']}/remove",
+                          json={"revision": linked.json()["revision"]})
+    assert removed.status_code == 200
     original = snapshot(engine)
+    assert original["tables"]["portfolio"][0]["removed_entries"]
+    invalid = deepcopy(original)
+    row = invalid["tables"]["portfolio"][0]
+    row["entries"].append(row["removed_entries"][0]["entry"])
+    with pytest.raises(ValueError, match="编号重复"):
+        validate_rows(invalid)
     headers = {"X-MindSight-Local": "backup", "Origin": "http://127.0.0.1:5173"}
     raw = dict(headers, **{"Content-Type": "application/octet-stream"})
     url = "/api/settings/backup"
@@ -84,13 +102,18 @@ def test_local_backup_download_check_restore(client, restore_target):
         assert downloaded.status_code == 200
         assert downloaded.headers["cache-control"] == "no-store"
         assert local.post(url + "/check", content=b"{", headers=raw).status_code == 422
-        legacy = json.dumps(original).encode()
-        assert local.post(url + "/check", content=legacy, headers=raw).json()["created_at"] is None
+        legacy_doc = deepcopy(original)
+        legacy_doc["version"] = 1
+        legacy_doc["tables"]["portfolio"][0].pop("removed_entries")
+        assert validate_rows(legacy_doc)["portfolio"][0]["removed_entries"] == []
+        legacy = json.dumps(legacy_doc).encode()
+        preview = local.post(url + "/check", content=legacy, headers=raw).json()
+        assert preview["created_at"] is None and preview["version"] == 1
         result = local.post(url + "/check", content=downloaded.content, headers=raw)
         assert result.status_code == 200
         report = result.json()
         assert report["counts"]["portfolio"] == 1
-        assert [item["kind"] for item in report["materials"]] == ["relative", "absolute", "link", "missing"]
+        assert [item["kind"] for item in report["materials"]] == ["relative", "absolute", "link"]
         assert report["materials"][0]["titles"] == ["实验一", "实验二"]
         assert not inspect(restore_target).get_table_names()
         params = {"database": restore_target.url.database, "fingerprint": report["fingerprint"]}

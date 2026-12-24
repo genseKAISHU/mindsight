@@ -13,9 +13,10 @@ from sqlalchemy.engine import Engine
 from app import models  # noqa: F401 注册关系表
 from app.database import Base
 from app.models.portfolio import Portfolio  # noqa: F401 注册经历表
+from app.services.portfolio_recovery import validate_recovery
 
 FORMAT = "mindsight.database"
-VERSION = 1
+VERSION = 2
 MAX_BACKUP_BYTES = 64 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -104,7 +105,7 @@ def document_summary(data):
             created_at = datetime.fromisoformat(created_at).isoformat()
         except (ValueError, TypeError) as exc:
             raise ValueError("备份生成时间无效") from exc
-    return {"version": VERSION, "created_at": created_at,
+    return {"version": data["version"], "created_at": created_at,
             "counts": {name: len(items) for name, items in rows.items()},
             "materials": migration_items(rows["portfolio"])}
 
@@ -140,7 +141,7 @@ def write_backup(engine: Engine, path: Path) -> dict:
 def validate_rows(data: dict) -> dict:
     """检查格式、版本和完整列集合，并转换日期字段。"""
     if (not isinstance(data, dict) or data.get("format") != FORMAT
-            or type(data.get("version")) is not int or data["version"] != VERSION):
+            or type(data.get("version")) is not int or data["version"] not in (1, VERSION)):
         raise ValueError("无法识别此备份版本")
     tables = data.get("tables")
     if not isinstance(tables, dict) or tables.keys() != Base.metadata.tables.keys():
@@ -152,8 +153,14 @@ def validate_rows(data: dict) -> dict:
             raise ValueError(f"{table.name} 缺少有效数据列表")
         decoded[table.name] = []
         for row in rows:
-            if not isinstance(row, dict) or row.keys() != set(table.columns.keys()):
+            expected = set(table.columns.keys())
+            if data["version"] == 1 and table.name == "portfolio":
+                expected.remove("removed_entries")
+            if not isinstance(row, dict) or row.keys() != expected:
                 raise ValueError(f"{table.name} 列集合不完整")
+            if table.name == "portfolio":
+                validate_recovery(row["entries"], row.get("removed_entries"))
+                row = {"removed_entries": [], **row}
             try:
                 decoded[table.name].append({
                     column.name: datetime.fromisoformat(row[column.name])

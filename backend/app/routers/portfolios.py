@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.llm import LLMError, get_llm
 from app.models.portfolio import Portfolio
-from app.services import portfolio_export
+from app.services import portfolio_export, portfolio_recovery
 
 router = APIRouter(prefix="/api/portfolios", tags=["经历档案"])
 Category = Literal["course", "competition", "project", "research", "other"]
@@ -63,12 +63,15 @@ class Document(BaseModel):
         return list(dict.fromkeys(values))
 
 
-class Save(Document):
+class RevisionRequest(BaseModel):
     revision: int = Field(ge=1)
 
 
-class ExportRequest(BaseModel):
-    revision: int = Field(ge=1)
+class Save(Document, RevisionRequest):
+    pass
+
+
+class ExportRequest(RevisionRequest):
     overview: bool = True
     entry_ids: list[UUID] = Field(default_factory=list)
     candidate_indices: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list)
@@ -140,20 +143,74 @@ def save(portfolio_id: int, payload: Save, db: Session = Depends(get_db)):
     if "candidates" not in payload.model_fields_set:
         values.pop("candidates")
     doc = find(db, portfolio_id)
+    if doc.revision != payload.revision:
+        raise HTTPException(409, "档案已有新版本，请保留本地修改再重新打开")
     previous = {entry["id"]: entry for entry in doc.entries}
     for entry in values["entries"]:
         old = previous.get(entry["id"], {})
         if (entry["kind"] == "material" and entry["location"] == old.get("location")
                 and old.get("current_location")):
             entry["current_location"] = old["current_location"]
+    values["removed_entries"] = capture_removals(doc, values["entries"])
+    return write_revision(db, doc, payload.revision, **values)
+
+
+def write_revision(db, doc, revision, **values):
     result = db.execute(update(Portfolio).where(
-        Portfolio.id == portfolio_id, Portfolio.revision == payload.revision
-    ).values(**values, revision=payload.revision + 1))
+        Portfolio.id == doc.id, Portfolio.revision == revision
+    ).values(**values, revision=revision + 1))
     if not result.rowcount:
-        find(db, portfolio_id)
         raise HTTPException(409, "档案已有新版本，请先保留本地修改再重新打开")
     db.commit()
-    return find(db, portfolio_id)
+    return find(db, doc.id)
+
+
+def capture_removals(doc, entries):
+    try:
+        return portfolio_recovery.record_removals(doc.entries, entries, doc.removed_entries or [])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/{portfolio_id}/entries/{source_id}/status")
+def entry_status(portfolio_id: int, source_id: UUID, db: Session = Depends(get_db)):
+    doc = find(db, portfolio_id)
+    uid = str(source_id)
+    if any(entry["id"] == uid for entry in doc.entries):
+        return {"status": "active"}
+    if any(item["entry"]["id"] == uid for item in doc.removed_entries or []):
+        return {"status": "removed"}
+    return {"status": "missing"}
+
+
+@router.post("/{portfolio_id}/entries/{source_id}/{action}")
+def update_entry_state(portfolio_id: int, source_id: UUID, action: Literal["remove", "restore"],
+                       payload: RevisionRequest, db: Session = Depends(get_db)):
+    doc = find(db, portfolio_id)
+    if doc.revision != payload.revision:
+        raise HTTPException(409, "档案已有新版本，请重新打开后操作")
+    uid = str(source_id)
+    removed = doc.removed_entries or []
+    record = next((item for item in removed if item["entry"]["id"] == uid), None)
+    active = any(entry["id"] == uid for entry in doc.entries)
+    if action == "remove":
+        if record is not None and not active:
+            return doc
+        if not active:
+            raise HTTPException(404, "找不到这条笔记或材料")
+        entries = [entry for entry in doc.entries if entry["id"] != uid]
+        removed = capture_removals(doc, entries)
+    else:
+        if active and record is None:
+            return doc
+        if active:
+            raise HTTPException(409, "已有同编号的活动条目，未覆盖")
+        if record is None:
+            raise HTTPException(404, "找不到这条移除记录")
+        entries = list(doc.entries)
+        entries.insert(min(record["index"], len(entries)), record["entry"])
+        removed = [item for item in removed if item["entry"]["id"] != uid]
+    return write_revision(db, doc, payload.revision, entries=entries, removed_entries=removed)
 
 
 @router.patch("/{portfolio_id}/source-locations")
@@ -210,6 +267,9 @@ def organize(portfolio_id: int, payload: OrganizeTask, db: Session = Depends(get
     doc = find(db, portfolio_id)
     if doc.revision != payload.revision:
         raise HTTPException(409, "档案已更新，请重新打开后整理")
+    removed_ids = {item["entry"]["id"] for item in doc.removed_entries or []}
+    if any(str(source.id) in removed_ids for source in payload.sources):
+        raise HTTPException(409, "整理依据中有已移除的条目，请重新选择")
     if len({source.id for source in payload.sources}) != len(payload.sources):
         raise HTTPException(422, "请选用不同的来源")
     snapshots = [SourceSnapshot(source_id=source.id, source_title=source.title,

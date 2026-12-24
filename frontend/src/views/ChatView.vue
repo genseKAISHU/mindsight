@@ -13,10 +13,25 @@ import { askQuestion, listConversations, getConversation, keepPersonalNote, stre
 import { getCard } from '../api/cards'
 import { renderMarkdown } from '../utils/md'
 import { relativeTime } from '../utils/time'
+import http from '../api/http'
 
 const route = useRoute()
 const archiveId = computed(() => Number(route.query.portfolio) || null)
 const evidence = ref(null)
+const evidenceStatus = ref('')
+let evidenceRequest = 0
+async function openEvidence(citation) {
+  evidence.value = citation
+  evidenceStatus.value = ''
+  const request = ++evidenceRequest
+  if (!citation.portfolio_id) return
+  try {
+    const { data } = await http.get(`/portfolios/${citation.portfolio_id}/entries/${citation.source_id}/status`)
+    if (request === evidenceRequest) evidenceStatus.value = data.status
+  } catch {
+    if (request === evidenceRequest) evidenceStatus.value = 'unknown'
+  }
+}
 const conversations = ref([])
 const activeId = ref(null)
 const messages = ref([])
@@ -206,8 +221,10 @@ onMounted(async () => {
   <div class="chat-layout">
     <el-dialog :model-value="Boolean(evidence)" :title="evidence?.title" @close="evidence = null">
       <p style="white-space:pre-wrap">{{ evidence?.content }}</p>
-      <router-link v-if="evidence?.portfolio_id && evidence?.source_id"
-        :to="{ path: '/', query: { portfolio: evidence.portfolio_id, source: evidence.source_id } }">打开档案中的来源</router-link>
+      <p v-if="evidenceStatus === 'removed'">原条目已移到最近移除。以上为当时的引用。</p>
+      <p v-else-if="evidenceStatus === 'missing'">当前找不到原条目。以上为当时的引用。</p>
+      <router-link v-if="evidence?.portfolio_id && evidence?.source_id && evidenceStatus !== 'missing'"
+        :to="{ path: '/', query: { portfolio: evidence.portfolio_id, source: evidence.source_id } }">{{ evidenceStatus === 'removed' ? '查看最近移除中的来源' : '打开档案中的来源' }}</router-link>
     </el-dialog>
     <!-- 会话列表 -->
     <aside class="conv-rail">
@@ -274,7 +291,7 @@ onMounted(async () => {
                     :key="c.source_id || c.card_id"
                     class="cite-card"
                     title="查看来源"
-                    @click="c.source_id ? evidence = c : openCiteCard(c.card_id)"
+                    @click="c.source_id ? openEvidence(c) : openCiteCard(c.card_id)"
                   >
                     <span class="cite-no mono">[{{ i + 1 }}]</span>
                     <span class="cite-text">{{ c.title || c.content.slice(0, 90) }}{{ c.content.length > 90 ? '…' : '' }}</span>

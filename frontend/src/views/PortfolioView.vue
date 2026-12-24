@@ -34,6 +34,7 @@ function currentSource(candidate) {
 const busy = ref(false)
 const notice = ref('')
 const locationNotice = ref('')
+const lastRemoved = ref(null)
 const visible = computed(() => documents.value.filter(d => !category.value || d.categories.includes(category.value)))
 const savedEntryIds = computed(() => new Set(baseline.value ? JSON.parse(baseline.value).entries.map(e => e.id) : []))
 const dirty = computed(() => doc.value && JSON.stringify(doc.value) !== baseline.value)
@@ -73,10 +74,12 @@ async function refresh() {
 }
 function load(value) {
   value.candidates ??= []
+  value.removed_entries ??= []
   query.value = ''
   doc.value = value
   baseline.value = JSON.stringify(value)
   locationNotice.value = ''
+  lastRemoved.value = null
   sourceIds.value = value.entries.slice(0, 1).map(e => e.id)
 }
 function create() {
@@ -91,6 +94,8 @@ function open(id) {
 function documentScroll(id) {
   const panel = document.getElementById(id)
   if (panel) {
+    const parent = panel.parentElement?.closest('details')
+    if (parent) parent.open = true
     panel.open = true
     panel.scrollIntoView({ block: 'center' })
   }
@@ -162,6 +167,21 @@ function refreshLocations() {
   if (dirty.value) return
   run(async () => load((await http.get(`/portfolios/${doc.value.id}`)).data))
 }
+function updateEntryState(id, action) {
+  if (dirty.value) return
+  run(async () => {
+    const selected = sourceIds.value.filter(uid => uid !== id || action === 'restore')
+    const { data } = await http.post(`/portfolios/${doc.value.id}/entries/${id}/${action}`, { revision: doc.value.revision })
+    load(data)
+    sourceIds.value = selected
+    if (action === 'remove') lastRemoved.value = id
+    notice.value = action === 'remove' ? '条目已移到最近移除' : '条目已恢复'
+    if (action === 'restore') {
+      await nextTick()
+      documentScroll(id)
+    }
+  })
+}
 </script>
 
 <template>
@@ -194,6 +214,7 @@ function refreshLocations() {
         <router-link v-if="doc.id" :to="{path:'/chat', query:{portfolio:doc.id, title:doc.title}}">和这份经历对话 →</router-link>
         <PortfolioExport v-if="doc.id" :key="doc.id" :doc="doc" :dirty="dirty" />
         <h2 class="group-title">笔记与材料</h2>
+        <p v-if="lastRemoved">条目已移到最近移除。<button type="button" :disabled="dirty" @click="updateEntryState(lastRemoved, 'restore')">撤销移除</button></p>
         <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :revision="doc.revision" :entries="doc.entries"
           @add="doc.entries.push($event); sourceIds = [$event.id]" @discuss="discuss" @organize="keepOrganized" />
         <SourceRelink v-if="doc.id" :key="doc.id" :entries="doc.entries" :revision="doc.revision" :dirty="dirty" :notice="locationNotice"
@@ -209,11 +230,23 @@ function refreshLocations() {
         <details v-for="entry in doc.entries" :id="entry.id" :key="entry.id" :open="!savedEntryIds.has(entry.id)">
           <summary>{{ entry.kind === 'note' ? '笔记' : '材料' }} · {{ entry.title || '填写标题' }}</summary>
           <button v-if="!savedEntryIds.has(entry.id)" type="button" @click="discardNewEntry(entry.id)">移除未保存条目</button>
+          <button v-else type="button" :disabled="dirty" :title="dirty ? '请先保存档案编辑' : undefined"
+            @click="updateEntryState(entry.id, 'remove')">移到最近移除</button>
           <label>标题<input v-model.trim="entry.title" required maxlength="200"></label>
           <label v-if="entry.kind === 'material'">文件路径或网址<input v-model="entry.location" maxlength="2048" placeholder="源码目录、报告路径或仓库地址"></label>
           <p v-if="entry.current_location">当前原件位置 · {{ entry.current_location.root }}/{{ entry.current_location.path }}</p>
           <label>{{ entry.kind === 'note' ? '正文' : '材料说明' }}<textarea v-model.trim="entry.content" required maxlength="100000" :rows="entry.kind === 'note' ? 9 : 3"></textarea></label>
           <button type="button" @click="selectForDraft(entry.id)">用这条记录整理草稿</button>
+        </details>
+        <details v-if="doc.removed_entries.length" class="removed-entries">
+          <summary>最近移除 · {{ doc.removed_entries.length }}</summary>
+          <p v-if="dirty">请先保存当前编辑，再恢复条目。</p>
+          <details v-for="item in [...doc.removed_entries].reverse()" :id="item.entry.id" :key="item.entry.id">
+            <summary>{{ item.entry.kind === 'note' ? '笔记' : '材料' }} · {{ item.entry.title }}</summary>
+            <p>移除时间 · {{ new Date(item.removed_at).toLocaleString() }}</p>
+            <blockquote>{{ item.entry.content }}</blockquote>
+            <button type="button" :disabled="dirty" @click="updateEntryState(item.entry.id, 'restore')">恢复到原档案</button>
+          </details>
         </details>
         <div class="actions"><button type="button" @click="add('note')">添加长笔记</button><button type="button" @click="add('material')">添加材料</button></div>
         <section v-if="doc.entries.length || doc.candidates.length || doc.draft" id="draft-workspace"><h2>经验与简历草稿</h2>

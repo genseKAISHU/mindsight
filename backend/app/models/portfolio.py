@@ -19,6 +19,7 @@ class Portfolio(Base):
     overview: Mapped[str] = mapped_column(JSON)
     draft: Mapped[str] = mapped_column(JSON)
     candidates: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    removed_entries: Mapped[list | None] = mapped_column(JSON, nullable=True)
     revision: Mapped[int] = mapped_column(default=1)
     updated_at: Mapped[datetime] = mapped_column(default=datetime.now, onupdate=datetime.now)
 

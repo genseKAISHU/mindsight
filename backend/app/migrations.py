@@ -124,6 +124,8 @@ def ensure_portfolio_candidates(engine: sa.Engine) -> None:
         columns = sa.inspect(conn).get_columns("portfolio")
         if all(column["name"] != "candidates" for column in columns):
             conn.execute(sa.text("ALTER TABLE portfolio ADD COLUMN candidates JSON NULL"))
+        if all(column["name"] != "removed_entries" for column in columns):
+            conn.execute(sa.text("ALTER TABLE portfolio ADD COLUMN removed_entries JSON NULL"))
 
 
 def ensure_conversation_portfolio(engine: sa.Engine) -> None:

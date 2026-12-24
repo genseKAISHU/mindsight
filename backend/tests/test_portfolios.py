@@ -1,6 +1,35 @@
 from uuid import uuid4
 
 
+def test_removed_entries_are_reversible_without_reverting_other_edits(client):
+    material = {"id": str(uuid4()), "kind": "material", "title": "串口", "content": "交付版片段", "location": "Core/main.c"}
+    note = {"id": str(uuid4()), "kind": "note", "title": "分工", "content": "最初记录", "location": ""}
+    doc = client.post("/api/portfolios", json={"title": "竞赛", "entries": [material, note]}).json()
+    url = f"/api/portfolios/{doc['id']}"
+    position = {"root": "迁移目录", "path": "Core/main.c"}
+    doc = client.patch(url + "/source-locations", json={
+        "revision": doc["revision"], "changes": {material["id"]: position},
+    }).json()
+    source = url + f"/entries/{material['id']}"
+    assert client.get(source + "/status").json() == {"status": "active"}
+    # 旧客户端整份 PUT 省略一个条目，也要记录移除。
+    removed = client.put(url, json={**doc, "entries": [note]}).json()
+    item = removed["removed_entries"][0]
+    assert item["entry"] == dict(material, current_location=position)
+    assert client.get(source + "/status").json() == {"status": "removed"}
+    assert client.post(url + "/organize", json={"revision": removed["revision"], "question": "整理", "sources": [material]}).status_code == 409
+    assert client.put(url, json={**removed, "entries": [material, note]}).status_code == 409
+    assert client.post(source + "/restore", json={"revision": doc["revision"]}).status_code == 409
+    edited = client.put(url, json={**removed, "entries": [dict(note, content="后来补记")]}).json()
+    restored = client.post(source + "/restore", json={"revision": edited["revision"]}).json()
+    assert restored["entries"] == [item["entry"], dict(note, content="后来补记")]
+    assert restored["removed_entries"] == []
+    assert client.post(source + "/restore", json={"revision": restored["revision"]}).json()["revision"] == restored["revision"]
+    again = client.post(source + "/remove", json={"revision": restored["revision"]}).json()
+    assert again["entries"] == [dict(note, content="后来补记")]
+    assert again["removed_entries"][0]["entry"] == item["entry"]
+
+
 def test_markdown_exports_checked_saved_content_and_historical_sources(client):
     note = {"id": str(uuid4()), "kind": "note", "title": "分工", "content": "两人共同负责。\n```"}
     hidden = {"id": str(uuid4()), "kind": "note", "title": "其他", "content": "未选中的内容"}

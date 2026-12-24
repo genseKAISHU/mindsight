@@ -116,6 +116,8 @@ def keep_personal_note(conversation_id: int, message_id: int, db: Session = Depe
     if doc is None:
         raise HTTPException(404, "经历档案不存在")
     source_id = str(uuid5(NAMESPACE_URL, f"mindsight:portfolio/{doc.id}/conversation/{conversation_id}/message/{message_id}"))
+    if any(item["entry"]["id"] == source_id for item in doc.removed_entries or []):
+        raise HTTPException(409, "这条笔记已移除，请从经历的最近移除恢复")
     if not any(entry["id"] == source_id for entry in doc.entries):
         entry = {"id": source_id, "kind": "note", "title": "本人补充 · " + message.content.strip()[:45],
                  "location": "", "content": message.content}
