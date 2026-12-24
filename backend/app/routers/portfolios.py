@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.llm import LLMError, get_llm
 from app.models.portfolio import Portfolio
+from app.services import portfolio_export
 
 router = APIRouter(prefix="/api/portfolios", tags=["经历档案"])
 Category = Literal["course", "competition", "project", "research", "other"]
@@ -66,6 +67,15 @@ class Save(Document):
     revision: int = Field(ge=1)
 
 
+class ExportRequest(BaseModel):
+    revision: int = Field(ge=1)
+    overview: bool = True
+    entry_ids: list[UUID] = Field(default_factory=list)
+    candidate_indices: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list)
+    draft: bool = False
+    paths: bool = False
+
+
 class RelinkTarget(BaseModel):
     root: str = Field(min_length=1, max_length=255)
     path: str = Field(min_length=1, max_length=2048)
@@ -111,6 +121,17 @@ def create(payload: Document, db: Session = Depends(get_db)):
 @router.get("/{portfolio_id}")
 def detail(portfolio_id: int, db: Session = Depends(get_db)):
     return find(db, portfolio_id)
+
+
+@router.post("/{portfolio_id}/markdown")
+def export_markdown(portfolio_id: int, payload: ExportRequest, db: Session = Depends(get_db)):
+    doc = find(db, portfolio_id)
+    if doc.revision != payload.revision:
+        raise HTTPException(409, "档案已有新版本，请重新打开后预览")
+    try:
+        return {"markdown": portfolio_export.render(doc, payload)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.put("/{portfolio_id}")

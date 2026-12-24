@@ -2,6 +2,7 @@
 import EmptyState from '../components/EmptyState.vue'
 import FolderEvidence from '../components/FolderEvidence.vue'
 import SourceRelink from '../components/SourceRelink.vue'
+import PortfolioExport from '../components/PortfolioExport.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -191,6 +192,7 @@ function refreshLocations() {
         <div class="categories"><label v-for="(name,key) in labels" :key="key"><input v-model="doc.categories" type="checkbox" :value="key">{{ name }}</label></div>
         <label>经历概况<textarea v-model="doc.overview" rows="3" maxlength="10000" placeholder="时间、团队、个人分工与成果"></textarea></label>
         <router-link v-if="doc.id" :to="{path:'/chat', query:{portfolio:doc.id, title:doc.title}}">和这份经历对话 →</router-link>
+        <PortfolioExport v-if="doc.id" :key="doc.id" :doc="doc" :dirty="dirty" />
         <h2 class="group-title">笔记与材料</h2>
         <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :revision="doc.revision" :entries="doc.entries"
           @add="doc.entries.push($event); sourceIds = [$event.id]" @discuss="discuss" @organize="keepOrganized" />

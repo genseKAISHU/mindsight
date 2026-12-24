@@ -1,6 +1,25 @@
 from uuid import uuid4
 
 
+def test_markdown_exports_checked_saved_content_and_historical_sources(client):
+    note = {"id": str(uuid4()), "kind": "note", "title": "分工", "content": "两人共同负责。\n```"}
+    hidden = {"id": str(uuid4()), "kind": "note", "title": "其他", "content": "未选中的内容"}
+    source = {"source_id": str(uuid4()), "source_title": "固件", "text": "共同调试 [1]。", "purpose": "resume",
+              "revision": 1, "excerpt": "D:/内部/main.c · L2–3\n发送串口数据"}
+    doc = client.post("/api/portfolios", json={"title": "服务外包", "entries": [note, hidden], "candidates": [source]}).json()
+    url = f"/api/portfolios/{doc['id']}/markdown"
+    options = {"revision": doc["revision"], "entry_ids": [note["id"]], "candidate_indices": [0]}
+    result = client.post(url, json=options)
+    assert result.status_code == 200
+    markdown = result.json()["markdown"]
+    assert "两人共同负责。" in markdown and "````text" in markdown
+    assert "共同调试 [1]。" in markdown and "L2–3\n发送串口数据" in markdown
+    assert "当前来源已移除" in markdown and "未选中的内容" not in markdown and "D:/内部" not in markdown
+    assert "D:/内部/main.c" in client.post(url, json={**options, "paths": True}).json()["markdown"]
+    assert client.post(url, json={**options, "revision": doc["revision"] + 1}).status_code == 409
+    assert client.post(url, json={**options, "candidate_indices": [1]}).status_code == 422
+
+
 def test_source_relink_keeps_history_and_survives_legacy_save(client, db):
     from app.models.conversation import Message
 
