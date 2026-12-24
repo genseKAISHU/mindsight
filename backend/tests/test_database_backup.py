@@ -66,6 +66,12 @@ def test_local_backup_download_check_restore(client, restore_target):
         material("报告", "D:/课程/报告.pdf"), material("网页", "https://example.org"), material("未登记", ""),
     ]})
     assert created.status_code == 201
+    portfolio = created.json()
+    linked = client.patch(f"/api/portfolios/{portfolio['id']}/source-locations", json={
+        "revision": portfolio["revision"],
+        "changes": {portfolio["entries"][0]["id"]: {"root": "新课程目录", "path": "a.ipynb"}},
+    })
+    assert linked.status_code == 200
     original = snapshot(engine)
     headers = {"X-MindSight-Local": "backup", "Origin": "http://127.0.0.1:5173"}
     raw = dict(headers, **{"Content-Type": "application/octet-stream"})

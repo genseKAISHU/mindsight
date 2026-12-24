@@ -1,6 +1,34 @@
 from uuid import uuid4
 
 
+def test_source_relink_keeps_history_and_survives_legacy_save(client, db):
+    from app.models.conversation import Message
+
+    material = {"id": str(uuid4()), "kind": "material", "title": "交付源码",
+                "location": "交付工程/Core/Src/main.c", "content": "交付工程/Core/Src/main.c · L155–166\n串口代码"}
+    doc = client.post("/api/portfolios", json={"title": "服务外包", "entries": [material]}).json()
+    turn = client.post("/api/chat", json={"portfolio_id": doc["id"], "question": "原件在哪？"}).json()
+    url = f"/api/conversations/{turn['conversation_id']}"
+    citation = {"portfolio_id": doc["id"], "source_id": material["id"], "revision": doc["revision"],
+                "title": material["title"], "content": material["content"]}
+    db.add(Message(conversation_id=turn["conversation_id"], role="assistant", content="见原件 [1]", citations=[citation]))
+    db.commit()
+    endpoint = f"/api/portfolios/{doc['id']}/source-locations"
+    target = {"root": "迁移后的竞赛", "path": "交付工程/Core/Src/main.c"}
+    def patch(revision=doc["revision"], changes=None):
+        return client.patch(endpoint, json={"revision": revision, "changes": changes or {material["id"]: target}})
+    assert patch(changes={str(uuid4()): target}).status_code == 422
+    assert patch(changes={material["id"]: dict(target, path="Core/../main.c")}).status_code == 422
+    assert client.get(f"/api/portfolios/{doc['id']}").json()["entries"] == [material]
+    linked = patch().json()
+    assert linked["entries"] == [dict(material, current_location=target)]
+    assert client.get(url).json()["messages"][-1]["citations"] == [citation]
+    assert patch().status_code == 409
+    assert patch(revision=linked["revision"]).json()["revision"] == linked["revision"]
+    linked["entries"] = [material]
+    assert client.put(f"/api/portfolios/{doc['id']}", json=linked).json()["entries"] == [dict(material, current_location=target)]
+
+
 def test_organize_uses_selected_snapshots_and_does_not_save(client, monkeypatch):
     from types import SimpleNamespace
     from app.routers import portfolios

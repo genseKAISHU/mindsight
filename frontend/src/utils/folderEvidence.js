@@ -19,7 +19,7 @@ export function folderCandidates(files) {
   })
 }
 
-async function readDocument(file, signal) {
+export async function readDocument(file, signal) {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) {
     throw new Error('请从本机地址打开网页以读取办公文档')
   }

@@ -1,6 +1,7 @@
 <script setup>
 import EmptyState from '../components/EmptyState.vue'
 import FolderEvidence from '../components/FolderEvidence.vue'
+import SourceRelink from '../components/SourceRelink.vue'
 import AppIcon from '../components/icons/AppIcons.vue'
 import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -19,7 +20,7 @@ const matches = computed(() => {
   const needle = query.value.trim().toLowerCase()
   if (!needle || !doc.value) return []
   return doc.value.entries.flatMap(entry => {
-    const fields = [entry.content, entry.title, entry.location]
+    const fields = [entry.content, entry.title, entry.location, entry.current_location?.path]
     const field = fields.find(value => value?.toLowerCase().includes(needle))
     if (!field) return []
     const start = field.toLowerCase().indexOf(needle)
@@ -31,6 +32,7 @@ function currentSource(candidate) {
 }
 const busy = ref(false)
 const notice = ref('')
+const locationNotice = ref('')
 const visible = computed(() => documents.value.filter(d => !category.value || d.categories.includes(category.value)))
 const savedEntryIds = computed(() => new Set(baseline.value ? JSON.parse(baseline.value).entries.map(e => e.id) : []))
 const dirty = computed(() => doc.value && JSON.stringify(doc.value) !== baseline.value)
@@ -73,6 +75,7 @@ function load(value) {
   query.value = ''
   doc.value = value
   baseline.value = JSON.stringify(value)
+  locationNotice.value = ''
   sourceIds.value = value.entries.slice(0, 1).map(e => e.id)
 }
 function create() {
@@ -141,6 +144,23 @@ function keepOrganized({ candidate, sources }) {
   if (!doc.value.candidates.some(item => JSON.stringify(item) === JSON.stringify(copy))) doc.value.candidates.push(copy)
   notice.value = '草稿和来源已加入编辑区，请核对后保存档案'
 }
+function saveLocations(payload) {
+  if (dirty.value) return
+  locationNotice.value = ''
+  run(async () => {
+    try {
+      const { data } = await http.patch(`/portfolios/${doc.value.id}/source-locations`, payload)
+      load(data)
+      locationNotice.value = `已更新 ${Object.keys(payload.changes).length} 条材料的当前位置`
+    } catch (error) {
+      locationNotice.value = error.message
+    }
+  })
+}
+function refreshLocations() {
+  if (dirty.value) return
+  run(async () => load((await http.get(`/portfolios/${doc.value.id}`)).data))
+}
 </script>
 
 <template>
@@ -174,6 +194,8 @@ function keepOrganized({ candidate, sources }) {
         <h2 class="group-title">笔记与材料</h2>
         <FolderEvidence :key="doc.id ?? baseline" :portfolio-id="doc.id" :revision="doc.revision" :entries="doc.entries"
           @add="doc.entries.push($event); sourceIds = [$event.id]" @discuss="discuss" @organize="keepOrganized" />
+        <SourceRelink v-if="doc.id" :key="doc.id" :entries="doc.entries" :revision="doc.revision" :dirty="dirty" :notice="locationNotice"
+          @confirm="saveLocations" @reload="refreshLocations" />
         <label v-if="doc.entries.length">档案内查找<input v-model="query" type="search" @keydown.enter.prevent placeholder="输入关键词，例如：网关"></label>
         <div v-if="query.trim()" class="results">
           <button v-for="hit in matches" :key="hit.entry.id" type="button" @click="documentScroll(hit.entry.id)">
@@ -187,6 +209,7 @@ function keepOrganized({ candidate, sources }) {
           <button v-if="!savedEntryIds.has(entry.id)" type="button" @click="discardNewEntry(entry.id)">移除未保存条目</button>
           <label>标题<input v-model.trim="entry.title" required maxlength="200"></label>
           <label v-if="entry.kind === 'material'">文件路径或网址<input v-model="entry.location" maxlength="2048" placeholder="源码目录、报告路径或仓库地址"></label>
+          <p v-if="entry.current_location">当前原件位置 · {{ entry.current_location.root }}/{{ entry.current_location.path }}</p>
           <label>{{ entry.kind === 'note' ? '正文' : '材料说明' }}<textarea v-model.trim="entry.content" required maxlength="100000" :rows="entry.kind === 'note' ? 9 : 3"></textarea></label>
           <button type="button" @click="selectForDraft(entry.id)">用这条记录整理草稿</button>
         </details>

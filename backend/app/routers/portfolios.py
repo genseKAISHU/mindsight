@@ -66,6 +66,25 @@ class Save(Document):
     revision: int = Field(ge=1)
 
 
+class RelinkTarget(BaseModel):
+    root: str = Field(min_length=1, max_length=255)
+    path: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("root", "path")
+    @classmethod
+    def relative_segments(cls, value, info):
+        parts = value.split("/")
+        if ((info.field_name == "root" and len(parts) != 1)
+                or any(part.strip() in {"", ".", ".."} or re.search(r'[\\:\x00-\x1f]', part) for part in parts)):
+            raise ValueError("原件位置必须位于所选目录内")
+        return value
+
+
+class RelinkRequest(BaseModel):
+    revision: int = Field(ge=1)
+    changes: dict[UUID, RelinkTarget] = Field(min_length=1, max_length=500)
+
+
 def find(db, portfolio_id):
     doc = db.get(Portfolio, portfolio_id)
     if doc is None:
@@ -99,12 +118,42 @@ def save(portfolio_id: int, payload: Save, db: Session = Depends(get_db)):
     values = payload.model_dump(mode="json", exclude={"revision"})
     if "candidates" not in payload.model_fields_set:
         values.pop("candidates")
+    doc = find(db, portfolio_id)
+    previous = {entry["id"]: entry for entry in doc.entries}
+    for entry in values["entries"]:
+        old = previous.get(entry["id"], {})
+        if (entry["kind"] == "material" and entry["location"] == old.get("location")
+                and old.get("current_location")):
+            entry["current_location"] = old["current_location"]
     result = db.execute(update(Portfolio).where(
         Portfolio.id == portfolio_id, Portfolio.revision == payload.revision
     ).values(**values, revision=payload.revision + 1))
     if not result.rowcount:
         find(db, portfolio_id)
         raise HTTPException(409, "档案已有新版本，请先保留本地修改再重新打开")
+    db.commit()
+    return find(db, portfolio_id)
+
+
+@router.patch("/{portfolio_id}/source-locations")
+def relink(portfolio_id: int, payload: RelinkRequest, db: Session = Depends(get_db)):
+    doc = find(db, portfolio_id)
+    if doc.revision != payload.revision:
+        raise HTTPException(409, "档案已更新，请重新核对匹配结果")
+    changes = {str(uid): target.model_dump() for uid, target in payload.changes.items()}
+    eligible = {entry["id"] for entry in doc.entries if entry["kind"] == "material"
+                and entry.get("location", "").strip()
+                and not re.match(r"^[a-z][a-z0-9+.-]*://", entry["location"], re.I)}
+    if not changes.keys() <= eligible:
+        raise HTTPException(422, "所选原件必须来自当前档案且已登记有效文件路径")
+    entries = [dict(entry, current_location=changes[entry["id"]]) if entry["id"] in changes else entry
+               for entry in doc.entries]
+    if entries == doc.entries:
+        return doc
+    result = db.execute(update(Portfolio).where(Portfolio.id == portfolio_id, Portfolio.revision == payload.revision)
+                        .values(entries=entries, revision=payload.revision + 1))
+    if not result.rowcount:
+        raise HTTPException(409, "档案已更新，请重新核对匹配结果")
     db.commit()
     return find(db, portfolio_id)
 

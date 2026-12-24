@@ -206,6 +206,8 @@ onMounted(async () => {
   <div class="chat-layout">
     <el-dialog :model-value="Boolean(evidence)" :title="evidence?.title" @close="evidence = null">
       <p style="white-space:pre-wrap">{{ evidence?.content }}</p>
+      <router-link v-if="evidence?.portfolio_id && evidence?.source_id"
+        :to="{ path: '/', query: { portfolio: evidence.portfolio_id, source: evidence.source_id } }">打开档案中的来源</router-link>
     </el-dialog>
     <!-- 会话列表 -->
     <aside class="conv-rail">

@@ -84,6 +84,8 @@ GET /api/portfolios 返回目录，POST 创建；GET /api/portfolios/{id} 返回
 
 M10 在 portfolio 增加可空 JSON 列 candidates。每条候选表述保存可编辑文本、用途、来源条目 UUID、生成时标题、正文快照（最多 8000 字）和档案版本。档案 ID 由所属记录确定。旧客户端未提交 candidates 时保留已有候选。旧 draft 为独立自由文本。档案内查找使用当前已载入条目的标题、内容和位置，无额外 API 请求。
 
+`PATCH /api/portfolios/{id}/source-locations` 接受 `revision` 和 `changes`，后者是材料 UUID 到 `{root, path}` 的映射，单次最多 500 条。路径是浏览器所选目录名称和文件相对路径，拒绝 `..`、驱动器名及反斜杠。仅更新已登记文件位置的本档案材料，在 `entries` JSON 保存可选的 `current_location`。旧位置、UUID、摘录和历史引用均保留。常规档案保存会保留旧位置未变的定位记录。备份沿用已有格式，当前定位随条目恢复；再次读取原件需要重新选择目录。
+
 ## M11 经历对话
 
 ### 学习与竞赛资料整理（首条路径）
