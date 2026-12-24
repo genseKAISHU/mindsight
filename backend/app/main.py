@@ -14,6 +14,7 @@ from app.migrations import (
     ensure_fulltext_index,
 )
 from app.routers import (
+    backup,
     cards,
     chat,
     experience,
@@ -46,6 +47,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="MindSight 心知", version="0.2.0", lifespan=lifespan)
 
+app.include_router(backup.router)
 app.include_router(health.router)
 app.include_router(cards.router)
 app.include_router(tags.router)

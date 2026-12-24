@@ -1,12 +1,15 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from app.database import engine
+from app.main import app
 from app.services.database_backup import restore, snapshot, write_backup
 
 
@@ -51,3 +54,49 @@ def test_database_backup_roundtrip_and_rollback(client, tmp_path, restore_target
     with pytest.raises(ValueError, match="已有数据"):
         restore(restore_target, data)
     assert snapshot(restore_target) == data
+
+
+def test_local_backup_download_check_restore(client, restore_target):
+    def material(title, location):
+        return {"id": str(uuid4()), "kind": "material", "title": title,
+                "content": "已保存的摘录", "location": location}
+
+    created = client.post("/api/portfolios", json={"title": "课程与竞赛", "entries": [
+        material("实验一", "课设/a.ipynb"), material("实验二", "课设/a.ipynb"),
+        material("报告", "D:/课程/报告.pdf"), material("网页", "https://example.org"), material("未登记", ""),
+    ]})
+    assert created.status_code == 201
+    original = snapshot(engine)
+    headers = {"X-MindSight-Local": "backup", "Origin": "http://127.0.0.1:5173"}
+    raw = dict(headers, **{"Content-Type": "application/octet-stream"})
+    url = "/api/settings/backup"
+    with TestClient(app, base_url="http://127.0.0.1:5173", client=("127.0.0.1", 1234)) as local:
+        assert local.post(url + "/download").status_code == 403
+        assert local.post(url + "/download", headers={**headers, "Origin": "https://example.org"}).status_code == 403
+        assert local.post("http://example.org" + url + "/download", headers={"X-MindSight-Local": "backup"}).status_code == 403
+        downloaded = local.post(url + "/download", headers=headers)
+        assert downloaded.status_code == 200
+        assert downloaded.headers["cache-control"] == "no-store"
+        assert local.post(url + "/check", content=b"{", headers=raw).status_code == 422
+        legacy = json.dumps(original).encode()
+        assert local.post(url + "/check", content=legacy, headers=raw).json()["created_at"] is None
+        result = local.post(url + "/check", content=downloaded.content, headers=raw)
+        assert result.status_code == 200
+        report = result.json()
+        assert report["counts"]["portfolio"] == 1
+        assert [item["kind"] for item in report["materials"]] == ["relative", "absolute", "link", "missing"]
+        assert report["materials"][0]["titles"] == ["实验一", "实验二"]
+        assert not inspect(restore_target).get_table_names()
+        params = {"database": restore_target.url.database, "fingerprint": report["fingerprint"]}
+        def recover(content=downloaded.content, **changes):
+            return local.post(url + "/restore", content=content, headers=raw, params=params | changes)
+        assert recover(legacy).status_code == 409
+        assert recover(database=engine.url.database).status_code == 422
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: recover(), range(2)))
+        assert sorted(result.status_code for result in results) == [200, 422]
+        result = next(result for result in results if result.status_code == 200)
+        assert result.json()["database"] == restore_target.url.database
+        assert recover().status_code == 422
+        assert snapshot(restore_target) == original
+        assert snapshot(engine) == original

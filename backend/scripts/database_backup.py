@@ -8,7 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import engine
-from app.services.database_backup import restore, write_backup
+from app.services.database_backup import recovery_url, restore, write_backup
 
 
 def main():
@@ -21,9 +21,7 @@ def main():
         if args.operation == "backup":
             counts = write_backup(engine, args.file)
         else:
-            if not args.database or args.database == engine.url.database:
-                parser.error("请指定独立恢复库")
-            target = create_engine(engine.url.set(database=args.database))
+            target = create_engine(recovery_url(engine.url, args.database or ""))
             try:
                 counts = restore(target, json.loads(args.file.read_text(encoding="utf-8")))
             finally:

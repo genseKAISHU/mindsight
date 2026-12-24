@@ -70,6 +70,12 @@ FastAPI 后端（routers → services → models）
 
 页面入口与启动步骤见 [README](../README.md)，备份与恢复见 [本机运维](BOOTSTRAP.md)。
 
+## 本机结构化备份
+
+`POST /api/settings/backup/download` 返回完整的 JSON v1 下载。`POST /api/settings/backup/check` 上传 JSON 字节（`application/octet-stream`），只返回版本、生成时间、各表数量、原件迁移清单和文件指纹。`POST /api/settings/backup/restore?database=...&fingerprint=...` 重新接收同一文件，校验指纹后恢复，返回目标库与实际数量。网页文件上限为 64 MiB。接口使用 `X-MindSight-Local: backup`，检查本机连接、Host 及请求来源。Vite 对这一组接口保留原 Host。运行时仅面向回环，不能将备份路由转发到公开网关。
+
+网页与命令行从现有连接配置派生独立的本机恢复库，拒绝当前库。每个恢复库持有独占锁，检查目标为空和表为 InnoDB，再在同一事务写入并核对数量。建表发生在写入事务之前，失败后可能留下空表。恢复读写不修改当前应用配置或向量库。
+
 ## 经历档案
 
 首页 / 展示按最近编辑排序的经历，原速记页移至 /today。portfolio 独立存储标题、多选分类（course、competition、project、research、other）、概况、带 UUID 的长笔记或材料、已保存的草稿和版本号。材料保存位置与说明。旧 card 接口和数据保留。

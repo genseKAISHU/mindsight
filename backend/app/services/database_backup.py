@@ -2,8 +2,9 @@
 
 import json
 import os
+import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import DateTime, func, inspect, select
@@ -15,6 +16,8 @@ from app.models.portfolio import Portfolio  # noqa: F401 注册经历表
 
 FORMAT = "mindsight.database"
 VERSION = 1
+MAX_BACKUP_BYTES = 64 * 1024 * 1024
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def snapshot(engine: Engine) -> dict:
@@ -35,6 +38,84 @@ def snapshot(engine: Engine) -> dict:
         finally:
             conn.exec_driver_sql("UNLOCK TABLES")
     return {"format": FORMAT, "version": VERSION, "tables": tables}
+
+
+def make_document(engine):
+    """生成可下载的备份，兼容没有生成时间的旧版。"""
+    return dict(snapshot(engine), created_at=datetime.now(timezone.utc).isoformat())
+
+
+def read_document(raw):
+    """解析限制大小的 JSON，拒绝非标准值。"""
+    if len(raw) > MAX_BACKUP_BYTES:
+        raise ValueError("备份超过 64 MiB")
+
+    def reject_constant(_):
+        raise ValueError("备份包含无效的 JSON 数值")
+
+    try:
+        return json.loads(raw.decode("utf-8-sig"), parse_constant=reject_constant)
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("无法读取备份 JSON，请检查文件是否完整") from exc
+
+
+def migration_items(portfolios):
+    """从已登记的材料生成清单，不读取磁盘或网络。"""
+    items = []
+    for portfolio in portfolios:
+        entries = portfolio["entries"]
+        if not isinstance(entries, list) or not isinstance(portfolio["title"], str):
+            raise ValueError("经历材料数据无效")
+        by_location = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("kind") not in ("note", "material"):
+                raise ValueError("经历条目格式无效")
+            if entry["kind"] != "material":
+                continue
+            location, title = entry.get("location", ""), entry.get("title")
+            if not isinstance(location, str) or not isinstance(title, str):
+                raise ValueError("材料名称或位置无效")
+            location = location.strip()
+            if location and location in by_location:
+                titles = by_location[location]["titles"]
+                if title not in titles:
+                    titles.append(title)
+                continue
+            kind = "missing"
+            if location:
+                if re.match(r"^[a-z][a-z0-9+.-]*://", location, re.I):
+                    kind = "link"
+                elif location.startswith(("/", "\\")) or re.match(r"^[a-z]:[\\/]", location, re.I):
+                    kind = "absolute"
+                else:
+                    kind = "relative"
+            item = {"portfolio": portfolio["title"], "titles": [title], "location": location, "kind": kind}
+            items.append(item)
+            if location:
+                by_location[location] = item
+    return items
+
+
+def document_summary(data):
+    rows = validate_rows(data)
+    created_at = data.get("created_at")
+    if created_at is not None:
+        try:
+            created_at = datetime.fromisoformat(created_at).isoformat()
+        except (ValueError, TypeError) as exc:
+            raise ValueError("备份生成时间无效") from exc
+    return {"version": VERSION, "created_at": created_at,
+            "counts": {name: len(items) for name, items in rows.items()},
+            "materials": migration_items(rows["portfolio"])}
+
+
+def recovery_url(source_url, name):
+    """仅从当前受信配置派生独立的本机恢复地址。"""
+    if (source_url.get_backend_name() != "mysql" or source_url.host not in LOCAL_HOSTS
+            or not re.fullmatch(r"mindsight_restore_[a-z0-9_]{1,46}", name)
+            or name.casefold() == (source_url.database or "").casefold()):
+        raise ValueError("请指定独立的本机空库，库名以 mindsight_restore_ 开头")
+    return source_url.set(database=name)
 
 
 def write_backup(engine: Engine, path: Path) -> dict:
@@ -58,7 +139,8 @@ def write_backup(engine: Engine, path: Path) -> dict:
 
 def validate_rows(data: dict) -> dict:
     """检查格式、版本和完整列集合，并转换日期字段。"""
-    if not isinstance(data, dict) or data.get("format") != FORMAT or data.get("version") != VERSION:
+    if (not isinstance(data, dict) or data.get("format") != FORMAT
+            or type(data.get("version")) is not int or data["version"] != VERSION):
         raise ValueError("无法识别此备份版本")
     tables = data.get("tables")
     if not isinstance(tables, dict) or tables.keys() != Base.metadata.tables.keys():
@@ -72,36 +154,52 @@ def validate_rows(data: dict) -> dict:
         for row in rows:
             if not isinstance(row, dict) or row.keys() != set(table.columns.keys()):
                 raise ValueError(f"{table.name} 列集合不完整")
-            decoded[table.name].append({
-                column.name: datetime.fromisoformat(row[column.name])
-                if isinstance(column.type, DateTime) else row[column.name]
-                for column in table.columns
-            })
+            try:
+                decoded[table.name].append({
+                    column.name: datetime.fromisoformat(row[column.name])
+                    if isinstance(column.type, DateTime) else row[column.name]
+                    for column in table.columns
+                })
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{table.name} 中有无效时间字段") from exc
     return decoded
 
 
 def restore(engine: Engine, data: dict) -> dict:
     """仅恢复独立命名的本地空库；约束错误回滚全部项目数据。"""
     url = engine.url
-    if (url.get_backend_name() != "mysql" or url.host not in {"localhost", "127.0.0.1", "::1"}
-            or not (url.database or "").startswith("mindsight_restore_")):
+    if (url.get_backend_name() != "mysql" or url.host not in LOCAL_HOSTS
+            or not re.fullmatch(r"mindsight_restore_[a-z0-9_]{1,46}", url.database or "")):
         raise ValueError("恢复目标必须是本地 mindsight_restore_ 开头的独立库")
     rows = validate_rows(data)
-    Base.metadata.create_all(engine)
-    with engine.begin() as conn:
-        inspector = inspect(conn)
-        for table in Base.metadata.sorted_tables:
-            options = inspector.get_table_options(table.name)
-            if options.get("mysql_engine", "").lower() != "innodb":
-                raise ValueError(f"恢复目标表必须使用 InnoDB（{table.name}）")
-        for table in Base.metadata.sorted_tables:
-            # 用当前读检查空库。直到事务结束才释放行与间隙锁。
-            if conn.execute(select(*table.primary_key).limit(1).with_for_update()).first():
-                raise ValueError(f"恢复目标已有数据（{table.name}）")
-        for table in Base.metadata.sorted_tables:
-            for row in rows[table.name]:
-                conn.execute(table.insert(), row)
-            count = conn.scalar(select(func.count()).select_from(table))
-            if count != len(rows[table.name]):
-                raise ValueError(f"{table.name} 恢复数量不符")
+    with engine.connect() as conn:
+        # 库名是独立的恢复命名空间，锁覆盖建表和写入，CLI 与网页共用。
+        lock_name = url.database.lower()
+        if conn.scalar(select(func.get_lock(lock_name, 0))) != 1:
+            raise ValueError("目标库正在恢复，请先核对结果再重试")
+        try:
+            initial = inspect(conn)
+            if set(initial.get_table_names()) - Base.metadata.tables.keys() or initial.get_view_names():
+                raise ValueError("恢复目标含其他表或视图，请另建专用空库")
+            Base.metadata.create_all(conn)
+            conn.commit()
+            with conn.begin():
+                inspector = inspect(conn)
+                for table in Base.metadata.sorted_tables:
+                    options = inspector.get_table_options(table.name)
+                    if options.get("mysql_engine", "").lower() != "innodb":
+                        raise ValueError(f"恢复目标表必须使用 InnoDB（{table.name}）")
+                for table in Base.metadata.sorted_tables:
+                    if conn.execute(select(*table.primary_key).limit(1).with_for_update()).first():
+                        raise ValueError(f"恢复目标已有数据（{table.name}）")
+                for table in Base.metadata.sorted_tables:
+                    if rows[table.name]:
+                        conn.execute(table.insert(), rows[table.name])
+                    count = conn.scalar(select(func.count()).select_from(table))
+                    if count != len(rows[table.name]):
+                        raise ValueError(f"{table.name} 恢复数量不符")
+        finally:
+            if not conn.invalidated:
+                conn.rollback()
+                conn.scalar(select(func.release_lock(lock_name)))
     return {name: len(items) for name, items in rows.items()}
