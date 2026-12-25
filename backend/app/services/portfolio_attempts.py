@@ -204,13 +204,15 @@ def _running(db, conversation_id, question_id, attempt_id):
     return message, attempts
 
 
-def checkpoint(conversation_id, question_id, attempt_id, stage, sources):
+def checkpoint(conversation_id, question_id, attempt_id, stage, sources, *, evidence_check=None):
     with SessionLocal() as db:
         message, attempts = _running(db, conversation_id, question_id, attempt_id)
         if not message:
             return False
         attempts[-1].stage = stage
         attempts[-1].sources = [AttemptSource.model_validate(source) for source in sources]
+        if evidence_check is not None:
+            attempts[-1].evidence_check = evidence_check
         message.citations = _stored(message.citations, attempts)
         db.commit()
         return True

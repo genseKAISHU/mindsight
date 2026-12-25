@@ -412,9 +412,16 @@ onMounted(async () => {
                 <template v-if="attemptSeconds(attempt)"> · {{ attemptSeconds(attempt) }}</template>
               </p>
               <p v-if="attempt.status === 'running'" class="attempt-meta">正在{{ stageLabels[attempt.stage] }}</p>
+              <template v-if="attempt.evidence_check?.requested.length">
+                <p class="attempt-meta">定向补查前缺少：{{ attempt.evidence_check.requested.join('、') }}</p>
+                <p v-if="attempt.evidence_check.remaining.length" class="attempt-meta">
+                  仍缺：{{ attempt.evidence_check.remaining.join('、') }}
+                </p>
+              </template>
               <ul v-if="attempt.sources.length" class="attempt-sources">
                 <li v-for="source in attempt.sources" :key="source.source_id">
                   <button type="button" class="cite-toggle" @click="openEvidence(source, attempt)">{{ source.title }}</button>
+                  <span v-if="attempt.evidence_check?.added_source_ids.includes(source.source_id)" class="attempt-meta"> · 补查读到</span>
                 </li>
               </ul>
             </details>

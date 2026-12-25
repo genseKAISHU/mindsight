@@ -38,6 +38,12 @@ class AttemptSource(BaseModel):
     content: str = Field(max_length=2400)
 
 
+class AttemptEvidenceCheck(BaseModel):
+    requested: list[str] = Field(max_length=5)
+    added_source_ids: list[UUID] = Field(max_length=4)
+    remaining: list[str] = Field(max_length=5)
+
+
 class AttemptOut(BaseModel):
     id: UUID
     number: int
@@ -45,6 +51,7 @@ class AttemptOut(BaseModel):
     status: Literal["pending", "running", "succeeded", "failed", "interrupted"]
     stage: Literal["queued", "selection", "answer"]
     sources: list[AttemptSource] = Field(default_factory=list, max_length=4)
+    evidence_check: AttemptEvidenceCheck | None = None
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None

@@ -5,7 +5,8 @@ import logging
 import re
 
 from app.llm import LLMError, get_llm, read_chat_config
-from app.services import portfolio_attempts
+from app.schemas.chat import AttemptEvidenceCheck
+from app.services import portfolio_attempts, portfolio_comparison
 from app.services.rag_service import _sse_frame
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,7 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
         numbers = list(dict.fromkeys([*named, *numbers]))[:4]
         # 分工口述能确认归属；贡献类问题还要独立核对工程材料。
         contribution = any(word in question for word in ("做了什么", "分工", "贡献", "负责", "简历"))
+        comparison = portfolio_comparison.comparison_kind(question) if not named and not contribution else None
         selected_kinds = {entries[n - 1]["kind"] for n in numbers}
         if contribution and len(selected_kinds) == 1 and len(named) < 4:
             missing = "material" if "note" in selected_kinds else "note"
@@ -121,16 +123,37 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                 extra, _ = choose_sources(llm, subset, f"{purpose}，只选最相关的一份。相关内容：{context}", [])
                 if extra:
                     numbers = numbers[:3] + [remaining[extra[0] - 1][0]]
-        if catalog and not numbers:
+        if catalog and not numbers and comparison is None:
             raise LLMError("模型未能选出有效来源", code="no_sources_selected")
+        check = None
+        comparison_answer = None
+        added = []
+        if comparison is not None:
+            numbers = portfolio_comparison.reserve_slot(comparison, numbers, snapshots)
+            initial = portfolio_comparison.assess(comparison, snapshots(numbers))
+            if initial.missing:
+                added = portfolio_comparison.supplement(comparison, numbers, len(entries), snapshots)
+                numbers = [*numbers, *added]
+            comparison_answer = portfolio_comparison.assess(comparison, snapshots(numbers)) if added else initial
+            check = AttemptEvidenceCheck(requested=list(initial.missing), remaining=list(comparison_answer.missing),
+                                         added_source_ids=[entries[n - 1]["id"] for n in added])
         citations = snapshots(numbers)
-        if not portfolio_attempts.checkpoint(*identity, "answer", citations):
+        if not portfolio_attempts.checkpoint(*identity, "answer", citations, evidence_check=check):
             yield _sse_frame({"type": "state"})
             return
         for n, citation in zip(numbers, citations):
-            origin = "提问点名" if n in named else method
+            if check and check.requested and n == (added[0] if added else None):
+                yield _sse_frame({"type": "tool", "name": "supplement_evidence",
+                                  "summary": "定向补查 · " + "、".join(check.requested)})
+            origin = "定向补查" if n in added else "提问点名" if n in named else method
             yield _sse_frame({"type": "tool", "name": "read_sources", "summary": origin + " · " + citation["title"]})
-        if citations:
+        if check and check.requested and not added:
+            yield _sse_frame({"type": "tool", "name": "supplement_evidence", "summary": "定向补查未找到可用依据"})
+        if comparison_answer is not None:
+            answer = comparison_answer.render()
+            if comparison_answer.lines:
+                validate_answer_references(answer, citations)
+        elif citations:
             evidence = "\n".join(f"[{i}] {c['title']}\n{c['content']}" for i, c in enumerate(citations, 1))
             instructions = ("你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。每项事实注明[编号]。"
                             "逐份回答用户点名的文件能说明什么，并注明对应编号。资料不足时说明缺少什么并提出具体问题。"
