@@ -1,6 +1,8 @@
 """RAG 问答相关请求 / 响应模型。"""
 
 from datetime import datetime
+from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +20,52 @@ class ChatAskOut(BaseModel):
 
     conversation_id: int
     message_id: int
+    attempt_id: UUID | None = None
+
+
+class AttemptContext(BaseModel):
+    archive_revision: int
+    provider: str
+    model: str
+    endpoint_id: str
+
+
+class AttemptSource(BaseModel):
+    portfolio_id: int
+    source_id: UUID
+    title: str
+    revision: int
+    content: str = Field(max_length=2400)
+
+
+class AttemptOut(BaseModel):
+    id: UUID
+    number: int
+    context: AttemptContext
+    status: Literal["pending", "running", "succeeded", "failed", "interrupted"]
+    stage: Literal["queued", "selection", "answer"]
+    sources: list[AttemptSource] = Field(default_factory=list, max_length=4)
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error_code: str | None = None
+    detail: str | None = None
+    answer_id: int | None = None
+
+
+class RetryIn(BaseModel):
+    previous_attempt_id: UUID | None = None
+    confirmed_context: AttemptContext | None = None
+
+
+class RetryConfirmation(BaseModel):
+    previous: AttemptContext
+    current: AttemptContext
+
+
+class RetryOut(BaseModel):
+    attempt_id: UUID | None = None
+    confirmation: RetryConfirmation | None = None
 
 
 class MessageOut(BaseModel):
@@ -30,6 +78,7 @@ class MessageOut(BaseModel):
     content: str
     citations: list | None
     tools: list[dict] = Field(default_factory=list)
+    attempts: list[AttemptOut] = Field(default_factory=list)
     created_at: datetime
 
 

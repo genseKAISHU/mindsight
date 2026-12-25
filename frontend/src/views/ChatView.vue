@@ -3,30 +3,38 @@
  * 对话页(/chat): 基于个人卡片的 RAG 问答。
  * 左侧会话列表,主区流式气泡 + 引用溯源。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoteCard from '../components/NoteCard.vue'
-import { askQuestion, listConversations, getConversation, keepPersonalNote, streamAnswer } from '../api/chat'
+import { askQuestion, listConversations, getConversation, keepPersonalNote, retryQuestion, streamAnswer } from '../api/chat'
 import { getCard } from '../api/cards'
 import { renderMarkdown } from '../utils/md'
 import { relativeTime } from '../utils/time'
 import http from '../api/http'
 
 const route = useRoute()
+const router = useRouter()
 const archiveId = computed(() => Number(route.query.portfolio) || null)
 const evidence = ref(null)
 const evidenceStatus = ref('')
 let evidenceRequest = 0
-async function openEvidence(citation) {
+async function openEvidence(citation, attempt) {
   evidence.value = citation
   evidenceStatus.value = ''
   const request = ++evidenceRequest
   if (!citation.portfolio_id) return
   try {
-    const { data } = await http.get(`/portfolios/${citation.portfolio_id}/entries/${citation.source_id}/status`)
+    const params = {}
+    if (attempt && globalThis.crypto?.subtle) {
+      const bytes = new TextEncoder().encode(citation.content)
+      const digest = await crypto.subtle.digest('SHA-256', bytes)
+      params.snapshot_sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      params.snapshot_limit = attempt.stage === 'selection' ? 400 : 2400
+    }
+    const { data } = await http.get(`/portfolios/${citation.portfolio_id}/entries/${citation.source_id}/status`, { params })
     if (request === evidenceRequest) evidenceStatus.value = data.status
   } catch {
     if (request === evidenceRequest) evidenceStatus.value = 'unknown'
@@ -39,17 +47,24 @@ const input = ref(archiveId.value ? window.history.state?.folderQuestion || '' :
 const sending = ref(false)
 const streaming = ref(false)
 const streamText = ref('')
-const streamCitations = ref([])
 const streamTools = ref([])
 const errorMsg = ref('')
 const scrollBody = ref(null)
 const showCite = ref({}) // message_id -> bool 展开引用卡
 const viewingCard = ref(null) // 引用点击 → 只读卡片弹窗
 let streamAbort = null
+let statusTimer = null
+let viewToken = 0
 
 const suggestions = ['我最近的心情怎么样?', '关于 RAG 我记过什么?', '帮我回顾这周的工作', '我最常焦虑的是什么?']
 
 const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) || null)
+const lastUser = computed(() => messages.value.at(-1)?.role === 'user' ? messages.value.at(-1) : null)
+const lastAttempt = computed(() => lastUser.value?.attempts?.at(-1))
+const canRetry = computed(() => lastUser.value?.id > 0 && !sending.value && !streaming.value &&
+  (!lastAttempt.value || ['failed', 'interrupted'].includes(lastAttempt.value.status)))
+const attemptLabels = { pending: '等待执行', running: '执行中', succeeded: '已完成', failed: '失败', interrupted: '已中断' }
+const stageLabels = { queued: '执行前', selection: '选材', answer: '生成回答' }
 const noteStatus = ref({})
 async function keepNote(messageId) {
   if (noteStatus.value[messageId]) return
@@ -74,12 +89,13 @@ async function loadConversations() {
 
 /** 打断进行中的流,并清空所有流式状态 */
 function abortStream() {
+  viewToken++
+  clearTimeout(statusTimer)
   streamAbort?.abort()
   streamAbort = null
   sending.value = false
   streaming.value = false
   streamText.value = ''
-  streamCitations.value = []
   streamTools.value = []
 }
 
@@ -88,17 +104,28 @@ function newConversation() {
   activeId.value = null
   messages.value = []
   errorMsg.value = ''
+  rememberConversation(null)
+}
+
+function rememberConversation(id) {
+  const query = { ...route.query }
+  if (id) query.conversation = String(id)
+  else delete query.conversation
+  router.replace({ query }).catch(() => {})
 }
 
 async function openConversation(id) {
   if (id === activeId.value) return
   abortStream()
   activeId.value = id
+  messages.value = []
   errorMsg.value = ''
+  rememberConversation(id)
+  const token = viewToken
   try {
-    const { data } = await getConversation(id)
-    if (activeId.value !== id) return // 期间又切走了
-    messages.value = data.messages
+    await refreshHistory(id, token)
+    if (token !== viewToken) return
+    watchActiveAttempt()
     await nextTick()
     scrollToBottom()
   } catch (e) {
@@ -106,33 +133,95 @@ async function openConversation(id) {
   }
 }
 
+async function refreshHistory(id, token) {
+  const { data } = await getConversation(id)
+  if (token !== viewToken || activeId.value !== id) return
+  messages.value = data.messages
+  if (lastAttempt.value?.detail) errorMsg.value = ''
+}
+
+function watchActiveAttempt() {
+  clearTimeout(statusTimer)
+  if (sending.value || streaming.value || !['pending', 'running'].includes(lastAttempt.value?.status)) return
+  const token = viewToken
+  const id = activeId.value
+  statusTimer = setTimeout(async () => {
+    try {
+      await refreshHistory(id, token)
+    } catch {
+      // 浏览器断开时保留上一次已读状态，等连接恢复再查询历史。
+    }
+    if (token === viewToken) watchActiveAttempt()
+  }, 2500)
+}
+
+async function requestRetry(convId, messageId, previousAttemptId, signal) {
+  const body = { previous_attempt_id: previousAttemptId || null }
+  while (!signal.aborted) {
+    const { data } = await retryQuestion(convId, messageId, body)
+    if (signal.aborted || data.attempt_id) return data.attempt_id
+    const { previous, current } = data.confirmation
+    const changes = []
+    if (previous.archive_revision !== current.archive_revision) {
+      changes.push(`档案由版本 ${previous.archive_revision} 更新到版本 ${current.archive_revision}。`)
+    }
+    if (previous.provider !== current.provider || previous.model !== current.model) {
+      changes.push(`模型由 ${previous.provider} · ${previous.model} 切换为 ${current.provider} · ${current.model}。`)
+    }
+    if (previous.endpoint_id !== current.endpoint_id) changes.push('模型服务地址已变化。')
+    try {
+      await ElMessageBox.confirm(`${changes.join('')}本次会使用当前配置重新选材。`, '确认重试', {
+        confirmButtonText: '用当前配置重试', cancelButtonText: '取消', type: 'warning'
+      })
+    } catch {
+      return null
+    }
+    body.confirmed_context = current
+  }
+  return null
+}
+
 async function send(text, resume = false) {
   const question = (text ?? input.value).trim()
   if ((!resume && !question) || sending.value || streaming.value) return
   if (!resume) input.value = ''
   const myAbort = new AbortController()
+  const token = ++viewToken
+  clearTimeout(statusTimer)
   streamAbort = myAbort
   sending.value = true
   errorMsg.value = ''
   if (!resume) messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null })
   scrollToBottom()
+  let convId = activeId.value
+  let questionId = lastUser.value?.id
+  let attemptId = null
+  let needsRefresh = false
   try {
-    let convId = activeId.value
     if (!resume) {
       const { data } = await askQuestion({ question, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
       convId = data.conversation_id
       activeId.value = convId
-      messages.value[messages.value.length - 1].id = data.message_id
+      rememberConversation(convId)
+      questionId = data.message_id
+      attemptId = data.attempt_id
+      messages.value[messages.value.length - 1].id = questionId
       loadConversations()
+    } else if (activeConv.value?.portfolio_id) {
+      needsRefresh = true
+      attemptId = await requestRetry(convId, questionId, lastAttempt.value?.id, myAbort.signal)
+      if (myAbort.signal.aborted || !attemptId) return
     }
     sending.value = false
     streaming.value = true
     streamText.value = ''
-    streamCitations.value = []
     streamTools.value = []
+    needsRefresh ||= Boolean(attemptId)
     await streamAnswer(convId, {
       signal: myAbort.signal,
+      questionId,
+      attemptId,
       onDelta(t) {
         if (myAbort.signal.aborted) return
         streamText.value += t
@@ -160,15 +249,14 @@ async function send(text, resume = false) {
         }
         loadConversations()
       },
+      onState(frame) {
+        needsRefresh = true
+        if (frame.detail) errorMsg.value = frame.detail
+      },
       onError(detail) {
         if (myAbort.signal.aborted) return
         errorMsg.value = detail
-        streaming.value = false
-        const failedMessageId = messages.value.at(-1)?.id
-        getConversation(convId).then(({ data }) => {
-          if (!myAbort.signal.aborted && activeId.value === convId && !sending.value && !streaming.value
-              && messages.value.at(-1)?.id === failedMessageId) messages.value = data.messages
-        }).catch(() => {})
+        needsRefresh = true
       }
     })
   } catch (e) {
@@ -176,10 +264,16 @@ async function send(text, resume = false) {
     if (!/abort/i.test(e?.message || '')) {
       errorMsg.value = e.message
     }
-    sending.value = false
-    streaming.value = false
   } finally {
-    if (streamAbort === myAbort) streamAbort = null
+    if (streamAbort === myAbort) {
+      if (needsRefresh && convId) await refreshHistory(convId, token).catch(() => {})
+      if (streamAbort === myAbort) {
+        sending.value = false
+        streaming.value = false
+        streamAbort = null
+        watchActiveAttempt()
+      }
+    }
   }
 }
 
@@ -209,6 +303,11 @@ function toggleCite(id) {
   showCite.value[id] = !showCite.value[id]
 }
 
+function attemptSeconds(attempt) {
+  if (!attempt.started_at || !attempt.finished_at) return ''
+  return `${Math.max(0, (Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) / 1000).toFixed(1)} 秒`
+}
+
 onBeforeUnmount(abortStream)
 onMounted(async () => {
   await loadConversations()
@@ -221,8 +320,9 @@ onMounted(async () => {
   <div class="chat-layout">
     <el-dialog :model-value="Boolean(evidence)" :title="evidence?.title" @close="evidence = null">
       <p style="white-space:pre-wrap">{{ evidence?.content }}</p>
-      <p v-if="evidenceStatus === 'removed'">原条目已移到最近移除。以上为当时的引用。</p>
-      <p v-else-if="evidenceStatus === 'missing'">当前找不到原条目。以上为当时的引用。</p>
+      <p v-if="evidenceStatus === 'removed'">原条目已移到最近移除。以上为当时的摘录。</p>
+      <p v-else-if="evidenceStatus === 'missing'">当前找不到原条目。以上为当时的摘录。</p>
+      <p v-else-if="evidenceStatus === 'updated'">材料正文已更新。以上为当时的摘录。</p>
       <router-link v-if="evidence?.portfolio_id && evidence?.source_id && evidenceStatus !== 'missing'"
         :to="{ path: '/', query: { portfolio: evidence.portfolio_id, source: evidence.source_id } }">{{ evidenceStatus === 'removed' ? '查看最近移除中的来源' : '打开档案中的来源' }}</router-link>
     </el-dialog>
@@ -261,7 +361,7 @@ onMounted(async () => {
         </div>
 
         <!-- 消息流 -->
-        <template v-for="m in messages" :key="m.id">
+        <template v-for="(m, index) in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
             <div v-if="m.tools?.length" class="tool-chips">
@@ -300,6 +400,28 @@ onMounted(async () => {
               </transition>
             </div>
           </div>
+          <div v-if="m.attempts?.length" class="attempt-history">
+            <details v-for="attempt in m.attempts" :key="attempt.id" class="attempt-record">
+              <summary>
+                <span>第 {{ attempt.number }} 次 · {{ attemptLabels[attempt.status] }}</span>
+                <span v-if="attempt.detail" class="attempt-reason">{{ stageLabels[attempt.stage] }} · {{ attempt.detail }}</span>
+                <span class="attempt-count">已读 {{ attempt.sources.length }} 份</span>
+              </summary>
+              <p class="attempt-meta">
+                档案版本 {{ attempt.context.archive_revision }} · {{ attempt.context.provider }} · {{ attempt.context.model }}
+                <template v-if="attemptSeconds(attempt)"> · {{ attemptSeconds(attempt) }}</template>
+              </p>
+              <p v-if="attempt.status === 'running'" class="attempt-meta">正在{{ stageLabels[attempt.stage] }}</p>
+              <ul v-if="attempt.sources.length" class="attempt-sources">
+                <li v-for="source in attempt.sources" :key="source.source_id">
+                  <button type="button" class="cite-toggle" @click="openEvidence(source, attempt)">{{ source.title }}</button>
+                </li>
+              </ul>
+            </details>
+          </div>
+          <p v-else-if="activeConv?.portfolio_id && m.role === 'user' && m.id > 0 &&
+                        messages[index + 1]?.role !== 'assistant' && (index < messages.length - 1 || !streaming && !sending)"
+             class="attempt-meta">当时未记录执行详情。</p>
         </template>
 
         <!-- 流式中的气泡 -->
@@ -318,7 +440,9 @@ onMounted(async () => {
           </div>
         </div>
 
-        <button v-if="activeId && messages.at(-1)?.role === 'user' && messages.at(-1).id > 0 && !streaming && !sending" class="sug" @click="send(null, true)">继续回答上一问</button>
+        <button v-if="activeId && canRetry" type="button" class="sug" @click="send(null, true)">
+          {{ activeConv?.portfolio_id ? '重试这次提问' : '继续回答上一问' }}
+        </button>
         <p v-if="errorMsg" class="stream-error">⚠ {{ errorMsg }}</p>
       </div>
 
@@ -362,7 +486,7 @@ onMounted(async () => {
               e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'
             }"
           ></textarea>
-          <button class="send" :disabled="!input.trim() || sending || streaming" @click="send()">
+          <button class="send" aria-label="发送提问" :disabled="!input.trim() || sending || streaming" @click="send()">
             <AppIcon name="send" :size="16" />
           </button>
         </div>
@@ -616,6 +740,26 @@ onMounted(async () => {
   padding: 3px 12px;
   letter-spacing: 0.04em;
 }
+
+.attempt-history {
+  margin: 0 0 14px;
+  display: grid;
+  gap: 6px;
+}
+
+.attempt-record {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: var(--bg-sunken);
+  overflow-wrap: anywhere;
+}
+
+.attempt-record summary { cursor: pointer; }
+.attempt-reason, .attempt-count { margin-inline-start: 8px; color: var(--ink-2); }
+.attempt-meta { margin: 8px 0; color: var(--ink-2); font-size: 12px; }
+.attempt-sources { margin: 6px 0 0; padding-inline-start: 18px; }
 
 .tool-gear {
   font-style: normal;

@@ -13,6 +13,7 @@ from sqlalchemy.engine import Engine
 from app import models  # noqa: F401 注册关系表
 from app.database import Base
 from app.models.portfolio import Portfolio  # noqa: F401 注册经历表
+from app.services.portfolio_attempts import stop_restored_attempts
 from app.services.portfolio_recovery import validate_recovery
 
 FORMAT = "mindsight.database"
@@ -201,6 +202,10 @@ def restore(engine: Engine, data: dict) -> dict:
                         raise ValueError(f"恢复目标已有数据（{table.name}）")
                 for table in Base.metadata.sorted_tables:
                     if rows[table.name]:
+                        if table.name == "message":
+                            for row in rows[table.name]:
+                                if row["role"] == "user":
+                                    row["citations"] = stop_restored_attempts(row["citations"])
                         conn.execute(table.insert(), rows[table.name])
                     count = conn.scalar(select(func.count()).select_from(table))
                     if count != len(rows[table.name]):

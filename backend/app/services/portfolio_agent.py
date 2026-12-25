@@ -1,12 +1,14 @@
 """经历对话：列出当前档案的来源，让模型挑选后再读取并回答。"""
 
 import json
+import logging
 import re
 
-from app.database import SessionLocal
-from app.llm import LLMError, get_llm
-from app.models.portfolio import Portfolio
-from app.services.rag_service import _save_assistant_message, _sse_frame
+from app.llm import LLMError, get_llm, read_chat_config
+from app.services import portfolio_attempts
+from app.services.rag_service import _sse_frame
+
+logger = logging.getLogger(__name__)
 
 READ = {"type": "function", "function": {
     "name": "read_sources", "description": "同时读取能回答问题的来源，个人贡献需兼顾分工笔记与对应技术材料。",
@@ -49,7 +51,7 @@ def validate_answer_references(answer, citations):
     numbers = re.findall(r"\[([0-9]+)\]", answer)
     allowed = {str(i) for i in range(1, len(citations) + 1)}
     if not numbers or not set(numbers).issubset(allowed):
-        raise LLMError("回答引用缺失或超出本轮读取范围，未保存为有效回答")
+        raise LLMError("回答引用缺失或超出本轮读取范围，未保存为有效回答", code="invalid_references")
 
 
 def named_files(entries, question):
@@ -72,22 +74,31 @@ def named_files(entries, question):
     return selected
 
 
-def stream_portfolio_answer(conversation_id, portfolio_id, history, question, question_id):
-    with SessionLocal() as db:
-        doc = db.get(Portfolio, portfolio_id)
-        if doc is None:
-            yield _sse_frame({"type": "error", "detail": "经历档案不存在"})
-            return
-        title, entries, revision = doc.title, doc.entries, doc.revision
-    catalog = [{"编号": i, "类型": e["kind"], "标题": e["title"], "摘要": e["content"][:90]} for i, e in enumerate(entries, 1)]
-    yield _sse_frame({"type": "tool", "name": "list_sources", "summary": f"查找《{title}》中的 {len(entries)} 条来源"})
-    citations = []
+def stream_portfolio_answer(conversation_id, portfolio_id, history, question, question_id, attempt_id=None):
+    model = read_chat_config()
+    attempt, archive = portfolio_attempts.claim(conversation_id, question_id, attempt_id, model)
+    if archive is None:
+        yield _sse_frame({"type": "state", "detail": attempt.detail if attempt else None})
+        return
+    title, entries, revision = archive
+    identity = (conversation_id, question_id, attempt.id)
+    finished = False
+
+    def snapshots(numbers, limit=2400):
+        selected = [entries[number - 1] for number in numbers]
+        return [{"portfolio_id": portfolio_id, "source_id": entry["id"], "title": entry["title"],
+                 "revision": revision, "content": entry["content"][:limit]}
+                for entry in selected]
+
     try:
-        llm = get_llm()
+        catalog = [{"编号": i, "类型": e["kind"], "标题": e["title"], "摘要": e["content"][:90]}
+                   for i, e in enumerate(entries, 1)]
+        yield _sse_frame({"type": "tool", "name": "list_sources", "summary": f"查找《{title}》中的 {len(entries)} 条来源"})
+        llm = get_llm(chat_config=model)
         numbers, method = choose_sources(llm, catalog, question, history) if catalog else ([], "无来源")
         named = named_files(entries, question)
         if len(named) > 4:
-            raise LLMError("单次最多核对四份材料，请分开提问")
+            raise LLMError("单次最多核对四份材料，请分开提问", code="too_many_named_sources")
         numbers = list(dict.fromkeys([*named, *numbers]))[:4]
         # 分工口述能确认归属；贡献类问题还要独立核对工程材料。
         contribution = any(word in question for word in ("做了什么", "分工", "贡献", "负责", "简历"))
@@ -96,7 +107,11 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
             missing = "material" if "note" in selected_kinds else "note"
             remaining = [(i, item) for i, item in enumerate(catalog, 1) if item["类型"] == missing]
             if remaining:
-                context = " ".join(entries[n - 1]["content"][:400] for n in numbers)
+                excerpts = snapshots(numbers[:3], limit=400)
+                if not portfolio_attempts.checkpoint(*identity, "selection", excerpts):
+                    yield _sse_frame({"type": "state"})
+                    return
+                context = " ".join(excerpt["content"] for excerpt in excerpts)
                 subset = [dict(item, 编号=j) for j, (_, item) in enumerate(remaining, 1)]
                 if missing == "material":
                     tool, purpose = "find_material", "按已查到的分工核对技术材料"
@@ -107,13 +122,14 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                 if extra:
                     numbers = numbers[:3] + [remaining[extra[0] - 1][0]]
         if catalog and not numbers:
-            raise LLMError("模型未能选出有效来源，请在设置中检查模型工具能力或重试")
-        for n in numbers:
-            e = entries[n - 1]
-            citations.append({"portfolio_id": portfolio_id, "source_id": e["id"], "title": e["title"],
-                              "revision": revision, "content": e["content"][:2400]})
+            raise LLMError("模型未能选出有效来源", code="no_sources_selected")
+        citations = snapshots(numbers)
+        if not portfolio_attempts.checkpoint(*identity, "answer", citations):
+            yield _sse_frame({"type": "state"})
+            return
+        for n, citation in zip(numbers, citations):
             origin = "提问点名" if n in named else method
-            yield _sse_frame({"type": "tool", "name": "read_sources", "summary": origin + " · " + e["title"]})
+            yield _sse_frame({"type": "tool", "name": "read_sources", "summary": origin + " · " + citation["title"]})
         if citations:
             evidence = "\n".join(f"[{i}] {c['title']}\n{c['content']}" for i, c in enumerate(citations, 1))
             instructions = ("你是经历档案助手。仅依据下列资料和用户明确补充的事实回答。每项事实注明[编号]。"
@@ -125,7 +141,7 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                         *history[-6:], {"role": "user", "content": f"档案：{title}\n资料：\n{evidence}\n问题：{question}"}]
             answer = llm.chat_complete(messages).strip()
             if not answer:
-                raise LLMError("模型返回空答案")
+                raise LLMError("模型返回空答案", code="empty_answer")
             validate_answer_references(answer, citations)
             # 用户点名的文件必须能直接核对，即使模型遗漏了对它的说明。
             for i, n in enumerate(numbers, 1):
@@ -133,12 +149,20 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                     answer += f"\n\n点名材料原文 [{i}]\n{citations[i - 1]['content']}"
         else:
             answer = "这份经历还没有可引用的材料。可以先添加与问题有关的笔记或资料片段。"
-    except LLMError as exc:
-        yield _sse_frame({"type": "error", "detail": f"档案模型调用失败：{exc}"})
-        return
-    message_id = _save_assistant_message(conversation_id, answer, citations, question_id=question_id)
-    if message_id is None:
-        yield _sse_frame({"type": "error", "detail": "会话已更新，请重新打开查看最新回答"})
-        return
-    yield _sse_frame({"type": "delta", "text": answer})
-    yield _sse_frame({"type": "done", "citations": citations, "message_id": message_id})
+        result = portfolio_attempts.finish(*identity, answer=answer)
+        finished = True
+        if result is None:
+            yield _sse_frame({"type": "state"})
+            return
+        yield _sse_frame({"type": "delta", "text": answer})
+        yield _sse_frame({"type": "done", "citations": citations, "message_id": result.answer_id})
+    except Exception as exc:
+        code = exc.code if isinstance(exc, LLMError) else "internal_error"
+        if code == "internal_error":
+            logger.warning("经历问答处理失败（%s）", type(exc).__name__)
+        result = portfolio_attempts.finish(*identity, error_code=code)
+        finished = True
+        yield _sse_frame({"type": "error", "detail": result.detail} if result else {"type": "state"})
+    finally:
+        if not finished:
+            portfolio_attempts.finish(*identity)

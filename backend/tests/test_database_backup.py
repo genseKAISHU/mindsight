@@ -35,7 +35,9 @@ def test_database_backup_roundtrip_and_rollback(client, tmp_path, restore_target
     }).json()
     card = client.post("/api/cards", json={"type": "note", "content": "实验记录", "tag_names": ["传感器"]})
     assert card.status_code == 201
-    assert client.post("/api/chat", json={"portfolio_id": portfolio["id"], "question": "我的分工？"}).status_code == 201
+    turn = client.post("/api/chat", json={"portfolio_id": portfolio["id"], "question": "我的分工？"})
+    assert turn.status_code == 201
+    client.get(f"/api/chat/{turn.json()['conversation_id']}/stream")
 
     data = snapshot(engine)
     file = tmp_path / "backup.json"
@@ -49,7 +51,7 @@ def test_database_backup_roundtrip_and_rollback(client, tmp_path, restore_target
     with pytest.raises(IntegrityError):
         restore(restore_target, broken)
     assert not any(snapshot(restore_target)["tables"].values())
-    assert restore(restore_target, json.loads(file.read_text(encoding="utf-8")))["message"] == 1
+    assert restore(restore_target, json.loads(file.read_text(encoding="utf-8")))["message"] == len(data["tables"]["message"])
     assert snapshot(restore_target) == data
     with pytest.raises(ValueError, match="已有数据"):
         restore(restore_target, data)
@@ -63,6 +65,19 @@ def test_restore_legacy_v1_into_current_schema(client, restore_target):
     document["tables"]["portfolio"][0].pop("removed_entries")
     assert restore(restore_target, document)["portfolio"] == 1
     assert snapshot(restore_target)["tables"]["portfolio"][0]["removed_entries"] == []
+
+
+def test_restored_pending_attempt_cannot_execute(client, restore_target):
+    portfolio = client.post("/api/portfolios", json={"title": "待处理经历"}).json()
+    client.post("/api/chat", json={"portfolio_id": portfolio["id"], "question": "待回答问题"}).raise_for_status()
+    original = snapshot(engine)
+    restore(restore_target, original)
+    original_attempt = original["tables"]["message"][0]["citations"][0]["portfolio_attempt_v1"]
+    restored_attempt = snapshot(restore_target)["tables"]["message"][0]["citations"][0]["portfolio_attempt_v1"]
+    assert original_attempt["status"] == "pending"
+    assert restored_attempt["status"] == "interrupted"
+    assert restored_attempt["id"] == original_attempt["id"]
+    assert not restored_attempt["answer_id"]
 
 
 def test_local_backup_download_check_restore(client, restore_target):

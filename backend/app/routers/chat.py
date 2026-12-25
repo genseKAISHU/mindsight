@@ -1,6 +1,6 @@
 """RAG 问答路由：发起提问、SSE 流式回答、会话列表 / 详情、重建索引。"""
 
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -16,8 +16,10 @@ from app.schemas.chat import (
     ConversationDetailOut,
     ConversationOut,
     MessageOut,
+    RetryIn,
+    RetryOut,
 )
-from app.services import agent_service, rag_service
+from app.services import agent_service, portfolio_attempts, rag_service
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -41,19 +43,20 @@ def _get_conversation(db: Session, conversation_id: int) -> Conversation:
     return conversation
 
 
-@router.post("/chat", response_model=ChatAskOut, status_code=201)
+@router.post("/chat", response_model=ChatAskOut, response_model_exclude_none=True, status_code=201)
 def ask_question(payload: ChatAskIn, db: Session = Depends(get_db)):
     """发起提问：落库 user 消息，返回会话与消息 id，前端随后拉取流式回答。"""
-    conversation_id, message_id = rag_service.ask(db, payload)
-    return ChatAskOut(conversation_id=conversation_id, message_id=message_id)
+    conversation_id, message_id, attempt_id = rag_service.ask(db, payload)
+    return ChatAskOut(conversation_id=conversation_id, message_id=message_id, attempt_id=attempt_id)
 
 
 @router.get("/chat/{conversation_id}/stream")
-def stream_answer(conversation_id: int, db: Session = Depends(get_db)):
+def stream_answer(conversation_id: int, question_id: int | None = None, attempt_id: UUID | None = None,
+                  db: Session = Depends(get_db)):
     """SSE 流式回答：M6 Agent 工具循环(带 tool 帧播报),降级为 M3 纯流式。"""
     _get_conversation(db, conversation_id)  # 会话不存在直接 404，不进流
     return StreamingResponse(
-        agent_service.stream_agent_answer(conversation_id),
+        agent_service.stream_agent_answer(conversation_id, question_id=question_id, attempt_id=attempt_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -86,14 +89,22 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
             created_at=conversation.created_at,
         ),
         messages=[
-            MessageOut.model_validate(m).model_copy(update={"tools": [
-                item["event"] for item in (m.citations or [])
-                if isinstance(item, dict) and isinstance(item.get("event"), dict)
-            ] if m.role == "user" else []})
+            MessageOut.model_validate(m).model_copy(update={
+                "tools": [item["event"] for item in (m.citations or [])
+                          if isinstance(item, dict) and isinstance(item.get("event"), dict)] if m.role == "user" else [],
+                "citations": portfolio_attempts.public_citations(m),
+                "attempts": portfolio_attempts.attempts_for(m),
+            })
             for m in conversation.messages
         ],
     )
     return detail
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/retry", response_model=RetryOut)
+def retry_question(conversation_id: int, message_id: int, payload: RetryIn, db: Session = Depends(get_db)):
+    """为最后一条未成功的经历提问排队，必要时先返回版本变更供确认。"""
+    return portfolio_attempts.retry(db, conversation_id, message_id, payload)
 
 
 @router.post("/chat/reindex")

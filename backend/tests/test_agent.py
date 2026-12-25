@@ -204,7 +204,7 @@ def test_archive_contribution_reads_note_and_material(client, db, monkeypatch, f
             assert "设备端联调记录" in messages[-1]["content"]
             return "与同学共同调试设备端[1]，工程记录见[2]。具体处理了什么现象？"
 
-    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: Reader())
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda **_: Reader())
     entries = [dict(id=str(uuid4()), kind=k, title=t, content=t) for k, t in
                [("note", "我与同学共同调试"), ("material", "设备端联调记录")]]
     archive = client.post("/api/portfolios", json={"title": "比赛", "entries": entries}).json()
@@ -255,7 +255,7 @@ def test_course_question_uses_saved_notebook_and_note(client, db, monkeypatch):
         chat_raw=lambda *args, **kwargs: {"tool_calls": [{"function": {
             "name": "read_sources", "arguments": {"numbers": [1, 2]}}}]},
         chat_complete=lambda messages: "学习率控制参数更新步长[1]，练习中设置为 0.1[2]。")
-    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: reader)
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda **_: reader)
     archive = client.post("/api/portfolios", json={"title": "机器学习", "categories": ["course"],
                                                     "entries": entries}).json()
     archive["entries"][0]["content"] += " 数值过大会影响稳定性。"
@@ -286,7 +286,7 @@ def test_course_empty_and_model_unavailable(client, db, monkeypatch):
     def unavailable(*args, **kwargs):
         raise LLMError("模型服务不可用")
     monkeypatch.setattr(portfolio_agent, "get_llm",
-                        lambda: SimpleNamespace(supports_tools=True, chat_raw=unavailable))
+                        lambda **_: SimpleNamespace(supports_tools=True, chat_raw=unavailable))
     response = client.get(f"/api/chat/{turn['conversation_id']}/stream")
     assert "模型服务不可用" in response.text
     db.rollback()
@@ -300,7 +300,7 @@ def test_course_model_without_tools_does_not_claim_archive_empty(client, monkeyp
     from app.services import portfolio_agent
     doc = client.post("/api/portfolios", json={"title": "课程", "entries": [
         {"id": str(uuid4()), "kind": "note", "title": "笔记", "content": "课程记录"}]}).json()
-    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: SimpleNamespace(supports_tools=False))
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda **_: SimpleNamespace(supports_tools=False))
     turn = client.post("/api/chat", json={"portfolio_id": doc["id"], "question": "讲了什么？"}).json()
     response = client.get(f"/api/chat/{turn['conversation_id']}/stream")
     assert "模型未能选出有效来源" in response.text
@@ -327,7 +327,7 @@ def test_explicit_file_is_read_even_when_model_ignores_it(client, db, monkeypatc
         chat_raw=lambda *args, **kwargs: {"tool_calls": [{"function": {
             "name": "read_sources", "arguments": {"numbers": [1]}}}]},
         chat_complete=lambda messages: "两人共同负责设备端[2]。")
-    monkeypatch.setattr(portfolio_agent, "get_llm", lambda: reader)
+    monkeypatch.setattr(portfolio_agent, "get_llm", lambda **_: reader)
     entries = [
         dict(id=str(uuid4()), kind="note", title="分工", content="两人共同负责设备端"),
         dict(id=str(uuid4()), kind="material", title="串口", content="L157 HAL_UART_Transmit", location="竞赛/main.c")]

@@ -125,6 +125,8 @@ class OpenAICompatProvider(LLMProvider):
             payload["tools"] = tools
         try:
             resp = httpx.post(self._chat_url(), json=payload, headers=self._headers(), timeout=self.timeout)
+        except httpx.TimeoutException as exc:
+            raise LLMError("无法连接模型服务：响应超时", code="model_timeout") from exc
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise LLMError("无法连接模型服务") from exc
         if resp.status_code != 200:

@@ -2,10 +2,11 @@
 
 import json
 import re
+from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -173,10 +174,16 @@ def capture_removals(doc, entries):
 
 
 @router.get("/{portfolio_id}/entries/{source_id}/status")
-def entry_status(portfolio_id: int, source_id: UUID, db: Session = Depends(get_db)):
+def entry_status(portfolio_id: int, source_id: UUID,
+                 snapshot_sha256: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+                 snapshot_limit: Annotated[int, Query(ge=1, le=2400)] = 2400,
+                 db: Session = Depends(get_db)):
     doc = find(db, portfolio_id)
     uid = str(source_id)
-    if any(entry["id"] == uid for entry in doc.entries):
+    current = next((entry for entry in doc.entries if entry["id"] == uid), None)
+    if current:
+        if snapshot_sha256 and sha256(current["content"][:snapshot_limit].encode()).hexdigest() != snapshot_sha256:
+            return {"status": "updated"}
         return {"status": "active"}
     if any(item["entry"]["id"] == uid for item in doc.removed_entries or []):
         return {"status": "removed"}

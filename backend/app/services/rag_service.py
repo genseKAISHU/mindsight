@@ -15,6 +15,7 @@ from app.llm import get_llm
 from app.llm.base import LLMError
 from app.models import Card, Conversation, Message
 from app.schemas.chat import ChatAskIn
+from app.services.portfolio_attempts import queue_first
 from app.services.vector_store import ChromaStore, VectorStoreError, get_vector_store
 
 # chroma 默认 L2 距离：> 1.5 视为与问题不相关，直接丢弃
@@ -117,7 +118,7 @@ def build_prompt(
 
 # ---------- 会话与问答 ----------
 
-def ask(db: Session, payload: ChatAskIn) -> tuple[int, int]:
+def ask(db: Session, payload: ChatAskIn):
     """落库一条用户提问：会话不存在则建，返回 (conversation_id, message_id)。"""
     if payload.conversation_id is None:
         from app.models.portfolio import Portfolio
@@ -137,10 +138,11 @@ def ask(db: Session, payload: ChatAskIn) -> tuple[int, int]:
     message = Message(
         conversation_id=conversation.id, role="user", content=payload.question
     )
+    attempt_id = queue_first(db, conversation, message) if conversation.portfolio_id is not None else None
     db.add(message)
     db.commit()
     db.refresh(message)
-    return conversation.id, message.id
+    return conversation.id, message.id, attempt_id
 
 
 def _sse_frame(obj: dict) -> str:

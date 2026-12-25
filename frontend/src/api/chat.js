@@ -15,6 +15,10 @@ export function getConversation(id) {
   return http.get(`/conversations/${id}`)
 }
 
+export function retryQuestion(conversationId, messageId, data) {
+  return http.post(`/conversations/${conversationId}/messages/${messageId}/retry`, data)
+}
+
 export function keepPersonalNote(conversationId, messageId) {
   return http.post(`/conversations/${conversationId}/messages/${messageId}/note`)
 }
@@ -29,10 +33,16 @@ export function reindex() {
  * @param {number} conversationId 会话 id
  * @param {{onDelta, onTool, onDone, onError, signal}} handlers 逐帧回调与中断信号
  */
-export async function streamAnswer(conversationId, { onDelta, onTool, onDone, onError, signal }) {
+export async function streamAnswer(conversationId, { onDelta, onTool, onDone, onState, onError, signal, questionId, attemptId }) {
   let reader
   try {
-    const resp = await fetch(`/api/chat/${conversationId}/stream`, {
+    const params = new URLSearchParams()
+    if (attemptId) {
+      params.set('question_id', questionId)
+      params.set('attempt_id', attemptId)
+    }
+    const suffix = attemptId ? `?${params}` : ''
+    const resp = await fetch(`/api/chat/${conversationId}/stream${suffix}`, {
       headers: { Accept: 'text/event-stream' },
       signal
     })
@@ -63,6 +73,10 @@ export async function streamAnswer(conversationId, { onDelta, onTool, onDone, on
         else if (frame.type === 'done') {
           if (!Number.isSafeInteger(frame.message_id) || frame.message_id < 1) throw new Error('回答缺少保存编号')
           onDone?.(frame)
+          return
+        }
+        else if (frame.type === 'state') {
+          onState?.(frame)
           return
         }
         else if (frame.type === 'error') throw new Error(frame.detail || '未知错误')

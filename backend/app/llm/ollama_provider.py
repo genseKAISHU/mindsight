@@ -25,11 +25,15 @@ class OllamaProvider(LLMProvider):
     supports_tools: bool = True
     supports_tool_roundtrip: bool = True
 
+    def __init__(self, *, base_url: str | None = None, model: str | None = None):
+        self.base_url = base_url
+        self.model = model
+
     def _base_url(self) -> str:
-        return config.OLLAMA_BASE_URL.rstrip("/")
+        return (config.OLLAMA_BASE_URL if self.base_url is None else self.base_url).rstrip("/")
 
     def _model(self) -> str:
-        return os.getenv("OLLAMA_MODEL", config.OLLAMA_MODEL)
+        return os.getenv("OLLAMA_MODEL", config.OLLAMA_MODEL) if self.model is None else self.model
 
     def _embed_model(self) -> str:
         """向量化模型:独立配置,默认 bge-m3(生成模型不支持 embedding)。"""
@@ -88,10 +92,15 @@ class OllamaProvider(LLMProvider):
         url = f"{self._base_url()}/api/chat"
         try:
             resp = httpx.post(url, json=payload, timeout=CHAT_TIMEOUT)
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"无法连接 Ollama 服务: {exc}", code="model_timeout") from exc
         except httpx.HTTPError as exc:
             raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
         if resp.status_code != 200:
-            raise LLMError(f"Ollama 返回 {resp.status_code}: {resp.text[:300]}")
+            error_code = "model_error"
+            if resp.status_code == 500 and "model runner has unexpectedly stopped" in resp.text[:300].casefold():
+                error_code = "model_runner_stopped"
+            raise LLMError(f"Ollama 返回 {resp.status_code}: {resp.text[:300]}", code=error_code)
         data = resp.json()
         if "error" in data:
             raise LLMError(f"Ollama 错误: {data['error']}")

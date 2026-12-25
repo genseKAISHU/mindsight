@@ -13,6 +13,10 @@ from collections.abc import Iterator
 class LLMError(Exception):
     """LLM 服务统一异常：连接失败、超时、响应格式异常等都转成它。"""
 
+    def __init__(self, message: str, *, code: str = "model_error"):
+        super().__init__(message)
+        self.code = code
+
 
 class LLMProvider(ABC):
     """所有 provider 必须实现的统一接口。"""

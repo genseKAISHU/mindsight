@@ -81,12 +81,13 @@ def _rewrite_env(updates: dict[str, str]) -> None:
 
 def _live_apply(values: dict[str, str]) -> None:
     """让运行中的进程立刻用上新配置: 环境变量 + config 属性 + 清空 provider 缓存。"""
-    from app.llm import _instances
+    from app.llm import _instances, chat_config_lock
 
-    for k, v in values.items():
-        os.environ[k] = v
-        setattr(config, k, v)
-    _instances.clear()
+    with chat_config_lock:
+        for k, v in values.items():
+            os.environ[k] = v
+            setattr(config, k, v)
+        _instances.clear()
 
 
 def update_settings(payload: dict) -> dict:

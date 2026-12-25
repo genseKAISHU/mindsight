@@ -270,7 +270,7 @@ def _kick_summary_thread(conversation_id: int) -> None:
 
 # ---------- Agent 主循环 ----------
 
-def stream_agent_answer(conversation_id: int) -> Iterator[str]:
+def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=None) -> Iterator[str]:
     """带工具的流式回答: RAG 检索 → 工具循环 → 逐段 delta → 摘要记忆。
 
     帧格式在 M3 基础上新增:
@@ -297,17 +297,23 @@ def stream_agent_answer(conversation_id: int) -> Iterator[str]:
     if conversation is None:
         yield _sse_frame({"type": "error", "detail": "会话不存在"})
         return
+    if conversation.portfolio_id is not None:
+        from app.services.portfolio_agent import stream_portfolio_answer
+        if (not messages or messages[-1].role != "user"
+                or question_id is not None and question_id != messages[-1].id):
+            yield _sse_frame({"type": "state", "detail": "请查看这条提问在会话中的记录"})
+            return
+        history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
+        yield from stream_portfolio_answer(conversation_id, conversation.portfolio_id, history,
+                                           messages[-1].content, messages[-1].id, attempt_id)
+        return
+
     if not messages or messages[-1].role != "user":
         yield _sse_frame({"type": "error", "detail": "没有待回答的问题"})
         return
 
     question = messages[-1].content
     history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
-
-    if conversation.portfolio_id is not None:
-        from app.services.portfolio_agent import stream_portfolio_answer
-        yield from stream_portfolio_answer(conversation_id, conversation.portfolio_id, history, question, messages[-1].id)
-        return
 
     # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)
     try:
