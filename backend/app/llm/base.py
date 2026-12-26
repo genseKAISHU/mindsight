@@ -36,6 +36,10 @@ class LLMProvider(ABC):
     def chat_complete(self, messages: list[dict]) -> str:
         """非流式对话：一次性返回完整回复文本（内部拼接流式或走 stream:false）。"""
 
+    def chat_structured(self, messages: list[dict], schema: dict, limit: int) -> str:
+        """提供结构化输出约束；通用实现仍由调用方验证正文。"""
+        return self.chat_brief(messages, limit)
+
     def chat_brief(self, messages: list[dict], limit: int) -> str:
         """限长直接回答；没有专用参数的本机模拟使用普通回答。"""
         return self.chat_complete(messages)

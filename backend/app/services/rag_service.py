@@ -138,10 +138,15 @@ def ask(db: Session, payload: ChatAskIn):
     message = Message(
         conversation_id=conversation.id, role="user", content=payload.question
     )
+    if payload.task and (len(payload.materials or []) < 2 or
+                         payload.task.primary_id not in {m.id for m in payload.materials}):
+        raise HTTPException(422, "复盘需要勾选一份主材料及一至三份对照材料")
     if payload.materials is not None:
         if len({item.id for item in payload.materials}) != len(payload.materials):
             raise HTTPException(422, "本轮材料标识重复")
         message.citations = [{"chat_materials_v1": [item.model_dump(mode="json") for item in payload.materials]}]
+        if payload.task:
+            message.citations[0]["task"] = payload.task.model_dump(mode="json")
     elif any(any(isinstance(i, dict) and "chat_materials_v1" in i for i in m.citations or [])
              for m in conversation.messages if m.role == "user"):
         raise HTTPException(422, "请勾选本轮材料，或新建普通对话")

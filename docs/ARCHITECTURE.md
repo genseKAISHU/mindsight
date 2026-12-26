@@ -144,3 +144,8 @@ POST /api/portfolios/{id}/inspect-folder 接受问题、最多 120 个候选相�
 POST /api/chat 可携带本轮 materials（1–4 份，每份含 UUID、名称、最多 32000 字符的正文及截断标记）。服务端将快照与用户提问一起保存，允许空白对话使用。此路径只用传入材料，不拼会话历史，不进入全局检索。已使用材料的会话再次提问须显式选材。历史返回 materials、attempts 及各自的 events、sources。附件会话仅允许本机 Ollama 或模拟模型。
 
 停止请求绑定会话、消息与尝试编号；停止和保存答案共用会话锁。重试读取原快照并追加记录，模型配置变化沿用确认流程。会话材料通过用户消息 JSON 随本机数据库备份；显式入档复制快照，删除材料会话不改变独立档案条目。
+
+
+材料复盘在同一提问中附加 task（skill 为 material_review，version 为 1，primary_id 必须属于已选材料），其余选定来源为对照。工具按实际读到的行划出最多五行的片段。模型选择片段编号，应用将其解析为来源编号和起止行。每项至少一处依据；有依据、有出入须覆盖双方。格式或引用错误沿用尝试失败路径；成功草稿和回答在同一事务生成。自由问答无需 task。
+
+每个成功尝试可保存 draft 的 original、rows、revision。PUT .../attempts/{aid}/review 仅接受修订文字、判断与收录状态，服务端沿用原出处并校验版本。GET .../review/preview 与 POST .../review/archive/{pid} 使用同一版本和笔记渲染；每次尝试在同一档案只生成一条笔记，既有不同内容返回冲突。三个接口均以 /api/conversations/{cid}/messages/{mid} 为前缀。

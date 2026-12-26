@@ -23,7 +23,7 @@ def read_window(lines, hits):
     return start + 1, start + len(parts), "\n".join(parts)
 
 
-def stream_materials(conversation_id, question_id, attempt_id, question):
+def stream_materials(conversation_id, question_id, attempt_id, question, task=None):
     config = read_chat_config()
     attempt, scope = attempts.claim(conversation_id, question_id, attempt_id, config)
     if not scope:
@@ -74,6 +74,19 @@ def stream_materials(conversation_id, question_id, attempt_id, question):
             if not event:
                 return
             yield event
+        if task:
+            from app.services.review_skill import generate_draft
+            event = record("review", "整理对照项", "answer")
+            if not event:
+                return
+            yield event
+            draft = generate_draft(model, question, sources, task["primary_id"])
+            answer = f"已生成 {len(draft.rows)} 条复盘草稿。"
+            result = attempts.finish(*identity, answer=answer, draft=draft)
+            if result:
+                yield _sse_frame({"type": "delta", "text": answer})
+                yield _sse_frame({"type": "done", "message_id": result.answer_id, "citations": sources})
+            return
         event = record("answer", "根据已读片段生成回答", "answer")
         if not event:
             return

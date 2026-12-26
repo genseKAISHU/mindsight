@@ -78,6 +78,11 @@ class OllamaProvider(LLMProvider):
             content = self._post_chat({**payload, "think": False}).get("content") or ""
         return content
 
+    def chat_structured(self, messages: list[dict], schema: dict, limit: int) -> str:
+        result = self._post_chat({"model": self._model(), "messages": messages, "stream": False,
+                                  "format": schema, "think": False, "options": {"num_predict": limit}})
+        return result.get("content") or ""
+
     def chat_brief(self, messages: list[dict], limit: int) -> str:
         response = self._post_chat({"model": self._model(), "messages": messages, "stream": False,
                                     "think": False, "options": {"num_predict": limit}})

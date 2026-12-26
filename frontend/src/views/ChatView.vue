@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
+import ReviewDraft from '../components/ReviewDraft.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoteCard from '../components/NoteCard.vue'
 import { askQuestion, listConversations, getConversation, keepPersonalNote, retryQuestion, streamAnswer } from '../api/chat'
@@ -18,6 +19,8 @@ import http from '../api/http'
 const route = useRoute()
 const router = useRouter()
 const archiveId = computed(() => Number(route.query.portfolio) || null)
+const reviewMode = ref(false)
+const primaryId = ref('')
 const materials = ref([])
 const picker = ref(null)
 const archiveChoices = ref([])
@@ -191,6 +194,8 @@ function abortStream() {
 }
 
 function newConversation() {
+  reviewMode.value = false
+  primaryId.value = ''
   materials.value = []
   abortStream()
   activeId.value = null
@@ -208,6 +213,8 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
+  reviewMode.value = false
+  primaryId.value = ''
   materials.value = []
   abortStream()
   activeId.value = id
@@ -275,7 +282,15 @@ async function requestRetry(convId, messageId, previousAttemptId, signal) {
 }
 
 async function send(text, resume = false) {
-  const question = (text ?? input.value).trim()
+  const question = (text ?? input.value).trim() || (reviewMode.value ? '核对主材料中的说法，生成复盘草稿。' : '')
+  let task
+  if (!resume && reviewMode.value) {
+    if (selected.value.length < 2 || !selected.value.some(f => f.id === primaryId.value)) {
+      ElMessage.warning('请勾选至少两份材料，并指定主材料')
+      return
+    }
+    task = { skill: 'material_review', version: 1, primary_id: primaryId.value }
+  }
   if ((!resume && !question) || sending.value || streaming.value) return
   if (!resume && hasScope.value && (selected.value.length < 1 || selected.value.length > 4)) {
     ElMessage.warning('请勾选 1–4 份本轮材料')
@@ -296,7 +311,7 @@ async function send(text, resume = false) {
   let needsRefresh = false
   try {
     if (!resume) {
-      const { data } = await askQuestion({ question, materials: selected.value.length ? selected.value.map(({id,title,content,truncated}) => ({id,title,content,truncated: !!truncated})) : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      const { data } = await askQuestion({ question, task, materials: selected.value.length ? selected.value.map(({id,title,content,truncated}) => ({id,title,content,truncated: !!truncated})) : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
       convId = data.conversation_id
       activeId.value = convId
@@ -483,9 +498,10 @@ onMounted(async () => {
         <template v-for="(m, index) in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
+            <small v-if="m.task">材料对照复盘 · v{{ m.task.version }}</small>
             <details v-if="m.materials?.length"><summary>本轮范围 · {{ m.materials.length }} 份</summary>
               <div v-for="f in m.materials" :key="f.id">
-                <button class="cite-toggle" @click="previewFile(f,m.id)">{{ f.title }} · 预览 / 入档</button>
+                <button class="cite-toggle" @click="previewFile(f,m.id)">{{ m.task ? (m.task.primary_id === f.id ? '主材料 · ' : '对照材料 · ') : '' }}{{ f.title }} · 预览 / 入档</button>
                 <button class="cite-toggle" @click="materials.some(i=>i.id===f.id) || materials.push({...f,checked:selected.length<4})">加入下次提问</button>
               </div>
             </details>
@@ -551,6 +567,8 @@ onMounted(async () => {
                 </li>
               </ul>
             </details>
+            <ReviewDraft v-for="a in m.attempts.filter(a=>a.draft)" :key="a.id"
+              :attempt="a" :conversation-id="activeId" :message-id="m.id" />
           </div>
           <p v-else-if="activeConv?.portfolio_id && m.role === 'user' && m.id > 0 &&
                         messages[index + 1]?.role !== 'assistant' && (index < messages.length - 1 || !streaming && !sending)"
@@ -609,12 +627,19 @@ onMounted(async () => {
       <!-- 输入区 -->
       <footer class="chat-input-wrap" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
         <div class="material-toolbar">
+          <label>任务 <select v-model="reviewMode"><option :value="false">自由问答</option><option :value="true">材料对照复盘</option></select></label>
           <input type="file" multiple hidden ref="picker" @change="addFiles(Array.from($event.target.files)); $event.target.value=''">
           <button type="button" class="sug" @click="picker.click()">＋ 添加材料</button>
           <button v-if="activeConv?.portfolio_id || (!activeId && archiveId)" class="sug" @click="chooseEntries">从档案选择</button>
           <button v-if="messages.some(m=>m.materials?.length) && !sending && !streaming" class="cite-toggle" @click="removeMaterialSession">删除此材料会话</button>
           <span v-if="hasScope">仅查勾选 · {{ selected.length }} / 4</span>
           <button v-if="runningTurn || ['pending','running'].includes(lastAttempt?.status)" class="sug" @click="stopTurn">停止本次运行</button>
+        </div>
+        <div v-if="reviewMode" class="material-toolbar">
+          <label>主材料 <select v-model="primaryId"><option value="">请选择</option>
+            <option v-for="(f,index) in selected" :key="f.id" :value="f.id">{{ index+1 }} · {{ f.title }}</option>
+          </select></label>
+          <span>其余勾选文件用于对照，生成可编辑的复盘草稿。</span>
         </div>
         <div class="scope-list">
           <div v-for="f in materials" :key="f.id" class="material-line">
@@ -628,14 +653,14 @@ onMounted(async () => {
           <textarea
             v-model="input"
             rows="1"
-            placeholder="问问你的笔记… (Enter 发送,Shift+Enter 换行)"
+            :placeholder="reviewMode ? '可选：这次重点核对什么？' : '输入问题…'"
             @keydown.enter.exact.prevent="send()"
             @input="(e) => {
               e.target.style.height = 'auto'
               e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'
             }"
           ></textarea>
-          <button class="send" aria-label="发送提问" :disabled="!input.trim() || sending || streaming" @click="send()">
+          <button class="send" aria-label="发送提问" :disabled="(!input.trim() && !reviewMode) || sending || streaming" @click="send()">
             <AppIcon name="send" :size="16" />
           </button>
         </div>

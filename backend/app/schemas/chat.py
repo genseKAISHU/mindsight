@@ -14,9 +14,46 @@ class ChatMaterial(BaseModel):
     content: str = Field(min_length=1, max_length=32000)
 
 
+class ReviewTask(BaseModel):
+    skill: Literal["material_review"]
+    version: Literal[1]
+    primary_id: UUID
+
+
+class ReviewEdit(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    claim: str = Field(min_length=1, max_length=1200)
+    finding: str = Field(min_length=1, max_length=1200)
+    status: Literal["有依据", "有出入", "待确认"]
+    included: bool = True
+
+
+class ReviewRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source: int = Field(ge=1, le=4)
+    start: int = Field(ge=1)
+    end: int = Field(ge=1)
+
+
+class ReviewRow(ReviewEdit):
+    refs: list[ReviewRef] = Field(min_length=1, max_length=4)
+
+
+class ReviewDraft(BaseModel):
+    original: list[ReviewRow]
+    rows: list[ReviewRow]
+    revision: int = 1
+
+
+class ReviewChanges(BaseModel):
+    revision: int = Field(ge=1)
+    rows: list[ReviewEdit] = Field(min_length=1, max_length=8)
+
+
 class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
+    task: ReviewTask | None = None
     materials: list[ChatMaterial] | None = Field(default=None, min_length=1, max_length=4)
     question: str = Field(min_length=1, max_length=2000, description="用户提问")
     portfolio_id: int | None = Field(default=None, ge=1)
@@ -60,6 +97,7 @@ class AttemptOut(BaseModel):
     stage: Literal["queued", "selection", "answer"]
     sources: list[AttemptSource] = Field(default_factory=list, max_length=4)
     events: list[str] = Field(default_factory=list)
+    draft: ReviewDraft | None = None
     evidence_check: AttemptEvidenceCheck | None = None
     created_at: datetime
     started_at: datetime | None = None
@@ -93,6 +131,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list | None
+    task: ReviewTask | None = None
     materials: list[ChatMaterial] = Field(default_factory=list)
     tools: list[dict] = Field(default_factory=list)
     attempts: list[AttemptOut] = Field(default_factory=list)

@@ -21,6 +21,9 @@ PENDING_LIMIT = timedelta(seconds=60)
 RUN_LIMIT = timedelta(minutes=10)
 
 ERRORS = {
+    "review_format": "模型返回的对照项格式无效",
+    "review_reference": "对照项引用了未读来源或行段",
+    "review_roles": "结论缺少主材料或对照材料的出处",
     "local_required": "会话附件仅支持本机模型，请切换设置后重试",
     "model_timeout": "模型服务响应超时",
     "model_runner_stopped": "Ollama 推理进程意外退出",
@@ -85,6 +88,10 @@ def attempts_for(message):
 def materials_for(message):
     return next((item["chat_materials_v1"] for item in message.citations or []
                  if isinstance(item, dict) and "chat_materials_v1" in item), None)
+
+
+def task_for(message):
+    return next((i.get("task") for i in message.citations or [] if isinstance(i, dict) and "chat_materials_v1" in i), None)
 
 
 def public_citations(message):
@@ -249,7 +256,7 @@ def checkpoint(conversation_id, question_id, attempt_id, stage, sources, *, evid
         return True
 
 
-def finish(conversation_id, question_id, attempt_id, *, answer=None, error_code=None):
+def finish(conversation_id, question_id, attempt_id, *, answer=None, error_code=None, draft=None):
     """最终状态和有效回答一起提交，已终止或失效的执行不能再写入。"""
     with SessionLocal() as db:
         message, attempts = _running(db, conversation_id, question_id, attempt_id)
@@ -261,6 +268,9 @@ def finish(conversation_id, question_id, attempt_id, *, answer=None, error_code=
                             citations=[source.model_dump(mode="json") for source in attempt.sources])
             db.add(reply)
             db.flush()
+            if draft is not None:
+                attempt.draft = draft
+                attempt.events.append("复盘草稿已生成")
             attempt.answer_id = reply.id
             attempt.status = "succeeded"
         elif error_code is None:

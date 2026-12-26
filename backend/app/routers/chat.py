@@ -13,6 +13,8 @@ from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
     ChatMaterial,
+    ReviewTask,
+    ReviewChanges,
     ChatAskOut,
     ConversationDetailOut,
     ConversationOut,
@@ -20,7 +22,7 @@ from app.schemas.chat import (
     RetryIn,
     RetryOut,
 )
-from app.services import agent_service, portfolio_attempts, rag_service
+from app.services import agent_service, portfolio_attempts, rag_service, review_skill
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -91,6 +93,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
         ),
         messages=[
             MessageOut.model_validate(m).model_copy(update={
+                "task": ReviewTask.model_validate(task) if (task := portfolio_attempts.task_for(m)) else None,
                 "materials": [ChatMaterial.model_validate(item) for item in portfolio_attempts.materials_for(m) or []],
                 "tools": [item["event"] for item in (m.citations or [])
                           if isinstance(item, dict) and isinstance(item.get("event"), dict)] if m.role == "user" else [],
@@ -141,6 +144,22 @@ def archive_material(conversation_id: int, message_id: int, material_id: UUID, p
         doc.revision += 1
         db.commit()
     return {"source_id": key}
+
+
+@router.put("/conversations/{cid}/messages/{mid}/attempts/{aid}/review")
+def edit_review(cid: int, mid: int, aid: UUID, changes: ReviewChanges, db: Session = Depends(get_db)):
+    return review_skill.revise(db, cid, mid, aid, changes)
+
+
+@router.get("/conversations/{cid}/messages/{mid}/attempts/{aid}/review/preview")
+def preview_review(cid: int, mid: int, aid: UUID, revision: int, db: Session = Depends(get_db)):
+    _, _, run = review_skill.load(db, cid, mid, aid, revision)
+    return {"content": review_skill.note(run)}
+
+
+@router.post("/conversations/{cid}/messages/{mid}/attempts/{aid}/review/archive/{pid}")
+def archive_review(cid: int, mid: int, aid: UUID, pid: int, revision: int, db: Session = Depends(get_db)):
+    return review_skill.archive(db, cid, mid, aid, revision, pid)
 
 
 @router.post("/chat/reindex")
