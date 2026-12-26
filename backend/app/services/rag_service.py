@@ -138,7 +138,14 @@ def ask(db: Session, payload: ChatAskIn):
     message = Message(
         conversation_id=conversation.id, role="user", content=payload.question
     )
-    attempt_id = queue_first(db, conversation, message) if conversation.portfolio_id is not None else None
+    if payload.materials is not None:
+        if len({item.id for item in payload.materials}) != len(payload.materials):
+            raise HTTPException(422, "本轮材料标识重复")
+        message.citations = [{"chat_materials_v1": [item.model_dump(mode="json") for item in payload.materials]}]
+    elif any(any(isinstance(i, dict) and "chat_materials_v1" in i for i in m.citations or [])
+             for m in conversation.messages if m.role == "user"):
+        raise HTTPException(422, "请勾选本轮材料，或新建普通对话")
+    attempt_id = queue_first(db, conversation, message) if conversation.portfolio_id is not None or payload.materials else None
     db.add(message)
     db.commit()
     db.refresh(message)

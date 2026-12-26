@@ -78,6 +78,11 @@ class OllamaProvider(LLMProvider):
             content = self._post_chat({**payload, "think": False}).get("content") or ""
         return content
 
+    def chat_brief(self, messages: list[dict], limit: int) -> str:
+        response = self._post_chat({"model": self._model(), "messages": messages, "stream": False,
+                                    "think": False, "options": {"num_predict": limit}})
+        return response.get("content") or ""
+
     def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """带工具的非流式对话(Ollama /api/chat stream:false)。
 

@@ -21,6 +21,7 @@ PENDING_LIMIT = timedelta(seconds=60)
 RUN_LIMIT = timedelta(minutes=10)
 
 ERRORS = {
+    "local_required": "会话附件仅支持本机模型，请切换设置后重试",
     "model_timeout": "模型服务响应超时",
     "model_runner_stopped": "Ollama 推理进程意外退出",
     "no_sources_selected": "模型未能选出有效来源，请检查模型工具能力后重试",
@@ -81,10 +82,15 @@ def attempts_for(message):
     return records
 
 
+def materials_for(message):
+    return next((item["chat_materials_v1"] for item in message.citations or []
+                 if isinstance(item, dict) and "chat_materials_v1" in item), None)
+
+
 def public_citations(message):
     if message.role != "user" or not message.citations:
         return message.citations
-    return [item for item in message.citations if not isinstance(item, dict) or KEY not in item] or None
+    return [item for item in message.citations if not isinstance(item, dict) or (KEY not in item and "chat_materials_v1" not in item)] or None
 
 
 def stop_restored_attempts(citations):
@@ -104,7 +110,7 @@ def _latest(db, conversation_id):
 
 
 def _context(doc, model):
-    return AttemptContext(archive_revision=doc.revision, provider=model.provider, model=model.model,
+    return AttemptContext(archive_revision=doc.revision if doc else 0, provider=model.provider, model=model.model,
                           endpoint_id=sha256(model.base_url.rstrip("/").encode()).hexdigest())
 
 
@@ -115,8 +121,9 @@ def _pending(context, number):
 
 def queue_first(db: Session, conversation: Conversation, message: Message):
     """提问与首轮排队一起提交；调用方已持有会话锁。"""
-    doc = db.get(Portfolio, conversation.portfolio_id)
-    if doc is None:
+    scoped = materials_for(message) is not None
+    doc = db.get(Portfolio, conversation.portfolio_id) if conversation.portfolio_id and not scoped else None
+    if doc is None and not scoped:
         raise HTTPException(404, "经历档案不存在")
     previous = _latest(db, conversation.id)
     if previous and previous.role == "user":
@@ -125,17 +132,20 @@ def queue_first(db: Session, conversation: Conversation, message: Message):
             _interrupt(records[-1], "会话已提交下一条提问")
             previous.citations = _stored(previous.citations, records)
     attempt = _pending(_context(doc, read_chat_config()), 1)
-    message.citations = _stored(None, [attempt])
+    message.citations = _stored(message.citations, [attempt])
     return attempt.id
 
 
 def retry(db: Session, conversation_id: int, question_id: int, payload: RetryIn):
     conversation = db.get(Conversation, conversation_id, with_for_update=True)
-    if not conversation or conversation.portfolio_id is None:
+    if not conversation:
         raise HTTPException(404, "经历会话不存在")
     message = db.get(Message, question_id)
     if not message or message.conversation_id != conversation_id or message.role != "user":
         raise HTTPException(404, "找不到这条经历提问")
+    scoped = materials_for(message) is not None
+    if not conversation.portfolio_id and not scoped:
+        raise HTTPException(409, "普通提问没有材料尝试记录")
     if _latest(db, conversation_id).id != question_id:
         raise HTTPException(409, "只能重试会话最后一条未成功的提问")
     attempts = attempts_for(message)
@@ -145,8 +155,8 @@ def retry(db: Session, conversation_id: int, question_id: int, payload: RetryIn)
         raise HTTPException(409, "已有更新的尝试，请查看最新记录")
     if previous and previous.status not in {"failed", "interrupted"}:
         raise HTTPException(409, "该提问已有进行中的尝试或已完成")
-    doc = db.get(Portfolio, conversation.portfolio_id)
-    if not doc:
+    doc = db.get(Portfolio, conversation.portfolio_id) if conversation.portfolio_id and not scoped else None
+    if not doc and not scoped:
         raise HTTPException(404, "经历档案不存在")
     current = _context(doc, read_chat_config())
     expected = payload.confirmed_context or (previous.context if previous else None)
@@ -162,7 +172,7 @@ def claim(conversation_id: int, question_id: int, requested: UUID | None, model:
     """只有待执行的指定尝试可进入模型，重复连接只读现有结果。"""
     with SessionLocal() as db:
         conversation = db.get(Conversation, conversation_id, with_for_update=True)
-        if not conversation or conversation.portfolio_id is None:
+        if not conversation:
             return None, None
         message = _latest(db, conversation_id)
         if not message or message.id != question_id or message.role != "user":
@@ -175,17 +185,20 @@ def claim(conversation_id: int, question_id: int, requested: UUID | None, model:
             return None, None
         if attempt.status != "pending":
             return attempt, None
-        doc = db.get(Portfolio, conversation.portfolio_id)
-        if doc is None or attempt.context != _context(doc, model):
+        scoped = materials_for(message) is not None
+        doc = db.get(Portfolio, conversation.portfolio_id) if conversation.portfolio_id and not scoped else None
+        if (doc is None and not scoped) or attempt.context != _context(doc, model):
             attempt.status = "failed"
-            attempt.error_code = "archive_missing" if doc is None else "context_changed"
+            attempt.error_code = "archive_missing" if doc is None and not scoped else "context_changed"
             attempt.detail = ERRORS[attempt.error_code]
             attempt.finished_at = _now()
         else:
             attempt.status = "running"
             attempt.stage = "selection"
             attempt.started_at = _now()
-        archive = (doc.title, doc.entries, doc.revision) if attempt.status == "running" else None
+        archive = None
+        if attempt.status == "running":
+            archive = ("本轮材料", materials_for(message), 0) if scoped else (doc.title, doc.entries, doc.revision)
         message.citations = _stored(message.citations, attempts)
         db.commit()
         return attempt, archive
@@ -193,7 +206,7 @@ def claim(conversation_id: int, question_id: int, requested: UUID | None, model:
 
 def _running(db, conversation_id, question_id, attempt_id):
     conversation = db.get(Conversation, conversation_id, with_for_update=True)
-    if not conversation or conversation.portfolio_id is None:
+    if not conversation:
         return None, []
     message = _latest(db, conversation_id)
     if not message or message.id != question_id:
@@ -204,13 +217,31 @@ def _running(db, conversation_id, question_id, attempt_id):
     return message, attempts
 
 
-def checkpoint(conversation_id, question_id, attempt_id, stage, sources, *, evidence_check=None):
+def stop(db, conversation_id, question_id, attempt_id):
+    conversation = db.get(Conversation, conversation_id, with_for_update=True)
+    message = db.get(Message, question_id)
+    if not conversation or not message or message.conversation_id != conversation_id:
+        raise HTTPException(404, "找不到这次提问")
+    records = attempts_for(message)
+    if not records or records[-1].id != attempt_id:
+        raise HTTPException(409, "请查看最新尝试")
+    attempt = records[-1]
+    if attempt.status in ACTIVE:
+        _interrupt(attempt, "用户已停止；在途模型请求可能仍在结束，后续结果不再写入")
+        message.citations = _stored(message.citations, records)
+        db.commit()
+    return {"status": attempt.status}
+
+
+def checkpoint(conversation_id, question_id, attempt_id, stage, sources, *, evidence_check=None, event=None):
     with SessionLocal() as db:
         message, attempts = _running(db, conversation_id, question_id, attempt_id)
         if not message:
             return False
         attempts[-1].stage = stage
         attempts[-1].sources = [AttemptSource.model_validate(source) for source in sources]
+        if event:
+            attempts[-1].events.append(event)
         if evidence_check is not None:
             attempts[-1].evidence_check = evidence_check
         message.citations = _stored(message.citations, attempts)

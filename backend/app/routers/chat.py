@@ -12,6 +12,7 @@ from app.models import Conversation, Message
 from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
+    ChatMaterial,
     ChatAskOut,
     ConversationDetailOut,
     ConversationOut,
@@ -90,6 +91,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
         ),
         messages=[
             MessageOut.model_validate(m).model_copy(update={
+                "materials": [ChatMaterial.model_validate(item) for item in portfolio_attempts.materials_for(m) or []],
                 "tools": [item["event"] for item in (m.citations or [])
                           if isinstance(item, dict) and isinstance(item.get("event"), dict)] if m.role == "user" else [],
                 "citations": portfolio_attempts.public_citations(m),
@@ -105,6 +107,40 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
 def retry_question(conversation_id: int, message_id: int, payload: RetryIn, db: Session = Depends(get_db)):
     """为最后一条未成功的经历提问排队，必要时先返回版本变更供确认。"""
     return portfolio_attempts.retry(db, conversation_id, message_id, payload)
+
+
+@router.delete("/conversations/{conversation_id}/materials-session", status_code=204)
+def delete_material_session(conversation_id: int, db: Session = Depends(get_db)):
+    conversation = db.get(Conversation, conversation_id, with_for_update=True)
+    if not conversation or not any(portfolio_attempts.materials_for(m) for m in conversation.messages):
+        raise HTTPException(404, "找不到材料会话")
+    db.delete(conversation)
+    db.commit()
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/attempts/{attempt_id}/stop")
+def stop_attempt(conversation_id: int, message_id: int, attempt_id: UUID, db: Session = Depends(get_db)):
+    return portfolio_attempts.stop(db, conversation_id, message_id, attempt_id)
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/materials/{material_id}/archive/{portfolio_id}")
+def archive_material(conversation_id: int, message_id: int, material_id: UUID, portfolio_id: int,
+                     db: Session = Depends(get_db)):
+    message = db.get(Message, message_id)
+    if not message or message.conversation_id != conversation_id:
+        raise HTTPException(404, "找不到材料提问")
+    source = next((s for s in portfolio_attempts.materials_for(message) or [] if s["id"] == str(material_id)), None)
+    doc = db.get(Portfolio, portfolio_id, with_for_update=True)
+    if not source or not doc:
+        raise HTTPException(404, "找不到材料或目标档案")
+    key = str(uuid5(NAMESPACE_URL, f"mindsight:chat/{conversation_id}/{material_id}/" + source["content"]))
+    if any(i["entry"]["id"] == key for i in doc.removed_entries or []):
+        raise HTTPException(409, "这份材料已移除，可从最近移除恢复")
+    if not any(i["id"] == key for i in doc.entries):
+        doc.entries = [*doc.entries, dict(id=key, kind="material", location="", title=source["title"], content=source["content"])]
+        doc.revision += 1
+        db.commit()
+    return {"source_id": key}
 
 
 @router.post("/chat/reindex")

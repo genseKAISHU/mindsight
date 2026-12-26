@@ -18,6 +18,96 @@ import http from '../api/http'
 const route = useRoute()
 const router = useRouter()
 const archiveId = computed(() => Number(route.query.portfolio) || null)
+const materials = ref([])
+const picker = ref(null)
+const archiveChoices = ref([])
+const archiveSelection = ref([])
+const choosing = ref(false)
+const preview = ref(null)
+const archiveTargets = ref([])
+const saveTarget = ref(null)
+const saving = ref(false)
+const runningTurn = ref(null)
+const hasScope = computed(() => materials.value.length || messages.value.some(m => m.materials?.length))
+const selected = computed(() => materials.value.filter(f => f.checked && !f.problem))
+
+async function addFiles(files) {
+  const target = materials.value
+  for (const file of files) {
+    const item = { id: crypto.randomUUID(), title: file.name.slice(0, 200), checked: false, content: '', problem: '', loading: true }
+    target.push(item)
+    try {
+      if (!/\.(md|txt|scala|py|java|js|ts|c|cpp|h|sql|json|csv)$/i.test(file.name)) throw Error('暂不支持此格式')
+      if (file.size > 2 * 1024 * 1024) throw Error('超过 2 MiB，请选择摘录')
+      const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).replace(/\r\n?/g, '\n')
+      if (!raw.trim() || raw.includes('\0')) throw Error('无法读取有效文本')
+      item.content = raw.slice(0, 32000)
+      item.truncated = raw.length > item.content.length
+      item.checked = target.filter(f => f.checked).length < 4
+    } catch (e) {
+      item.problem = e instanceof TypeError ? '需要 UTF-8 文本' : e.message
+    } finally {
+      item.loading = false
+      const index = target.findIndex(f => f.id === item.id)
+      if (index >= 0) target.splice(index, 1, { ...item })
+    }
+  }
+}
+async function chooseEntries() {
+  const id = activeConv.value?.portfolio_id || (!activeId.value && archiveId.value)
+  try {
+    archiveChoices.value = (await http.get('/portfolios/' + id)).data.entries
+    archiveSelection.value = []
+    choosing.value = true
+  } catch (e) { ElMessage.error(e.message) }
+}
+function addEntries() {
+  for (const e of archiveChoices.value.filter(e => archiveSelection.value.includes(e.id))) {
+    if (materials.value.some(f => f.id === e.id)) continue
+    materials.value.push({ id: e.id, title: e.title, content: e.content.slice(0, 32000),
+      truncated: e.content.length > 32000, checked: selected.value.length < 4 })
+  }
+  choosing.value = false
+}
+async function previewFile(file, messageId = null) {
+  preview.value = { ...file, messageId }
+  saveTarget.value = null
+  if (messageId) {
+    try { archiveTargets.value = (await http.get('/portfolios')).data } catch(e) { ElMessage.error(e.message) }
+  }
+}
+async function saveFile() {
+  if (!saveTarget.value || saving.value) return
+  const file = preview.value
+  saving.value = true
+  try {
+    await http.post('/conversations/' + activeId.value + '/messages/' + file.messageId +
+      '/materials/' + file.id + '/archive/' + saveTarget.value)
+    ElMessage.success('已收入所选档案')
+    preview.value = null
+  } catch(e) { ElMessage.error(e.message) } finally { saving.value = false }
+}
+async function removeMaterialSession() {
+  const id = activeId.value
+  try {
+    await ElMessageBox.confirm('将删除此对话的提问、附件和运行记录。已收入档案的条目会保留。', '删除材料会话', {type:'warning'})
+  } catch { return }
+  try {
+    await http.delete('/conversations/' + id + '/materials-session')
+    if (activeId.value === id) newConversation()
+    await loadConversations()
+  } catch (e) { ElMessage.error(e.message) }
+}
+async function stopTurn() {
+  const run = runningTurn.value || (lastAttempt.value && { conv: activeId.value, msg: lastUser.value.id, id: lastAttempt.value.id })
+  if (!run) return
+  try {
+    await http.post('/conversations/' + run.conv + '/messages/' + run.msg + '/attempts/' + run.id + '/stop')
+    if (activeId.value !== run.conv) return
+    abortStream()
+    await refreshHistory(run.conv, viewToken)
+  } catch (e) { ElMessage.error(e.message) }
+}
 const evidence = ref(null)
 const evidenceStatus = ref('')
 let evidenceRequest = 0
@@ -56,7 +146,7 @@ let streamAbort = null
 let statusTimer = null
 let viewToken = 0
 
-const suggestions = ['我最近的心情怎么样?', '关于 RAG 我记过什么?', '帮我回顾这周的工作', '我最常焦虑的是什么?']
+const suggestions = ['关于 RAG 我记过什么?', '帮我回顾这周的学习']
 
 const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) || null)
 const lastUser = computed(() => messages.value.at(-1)?.role === 'user' ? messages.value.at(-1) : null)
@@ -89,6 +179,7 @@ async function loadConversations() {
 
 /** 打断进行中的流,并清空所有流式状态 */
 function abortStream() {
+  runningTurn.value = null
   viewToken++
   clearTimeout(statusTimer)
   streamAbort?.abort()
@@ -100,6 +191,7 @@ function abortStream() {
 }
 
 function newConversation() {
+  materials.value = []
   abortStream()
   activeId.value = null
   messages.value = []
@@ -116,6 +208,7 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
+  materials.value = []
   abortStream()
   activeId.value = id
   messages.value = []
@@ -184,6 +277,10 @@ async function requestRetry(convId, messageId, previousAttemptId, signal) {
 async function send(text, resume = false) {
   const question = (text ?? input.value).trim()
   if ((!resume && !question) || sending.value || streaming.value) return
+  if (!resume && hasScope.value && (selected.value.length < 1 || selected.value.length > 4)) {
+    ElMessage.warning('请勾选 1–4 份本轮材料')
+    return
+  }
   if (!resume) input.value = ''
   const myAbort = new AbortController()
   const token = ++viewToken
@@ -199,7 +296,7 @@ async function send(text, resume = false) {
   let needsRefresh = false
   try {
     if (!resume) {
-      const { data } = await askQuestion({ question, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      const { data } = await askQuestion({ question, materials: selected.value.length ? selected.value.map(({id,title,content,truncated}) => ({id,title,content,truncated: !!truncated})) : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
       convId = data.conversation_id
       activeId.value = convId
@@ -208,11 +305,12 @@ async function send(text, resume = false) {
       attemptId = data.attempt_id
       messages.value[messages.value.length - 1].id = questionId
       loadConversations()
-    } else if (activeConv.value?.portfolio_id) {
+    } else if (activeConv.value?.portfolio_id || lastAttempt.value) {
       needsRefresh = true
       attemptId = await requestRetry(convId, questionId, lastAttempt.value?.id, myAbort.signal)
       if (myAbort.signal.aborted || !attemptId) return
     }
+    if (attemptId) runningTurn.value = { conv: convId, msg: questionId, id: attemptId }
     sending.value = false
     streaming.value = true
     streamText.value = ''
@@ -261,6 +359,10 @@ async function send(text, resume = false) {
     })
   } catch (e) {
     if (myAbort.signal.aborted) return
+    if (!resume && messages.value.at(-1)?.id < 0) {
+      messages.value.pop()
+      input.value = question
+    }
     if (!/abort/i.test(e?.message || '')) {
       errorMsg.value = e.message
     }
@@ -270,6 +372,7 @@ async function send(text, resume = false) {
       if (streamAbort === myAbort) {
         sending.value = false
         streaming.value = false
+        runningTurn.value = null
         streamAbort = null
         watchActiveAttempt()
       }
@@ -326,6 +429,22 @@ onMounted(async () => {
       <router-link v-if="evidence?.portfolio_id && evidence?.source_id && evidenceStatus !== 'missing'"
         :to="{ path: '/', query: { portfolio: evidence.portfolio_id, source: evidence.source_id } }">{{ evidenceStatus === 'removed' ? '查看最近移除中的来源' : '打开档案中的来源' }}</router-link>
     </el-dialog>
+    <el-dialog :model-value="Boolean(preview)" :title="preview?.title" @close="preview = null">
+      <p>{{ preview?.truncated ? '仅保存前 32000 个字符' : '本轮可用正文' }}</p>
+      <pre class="source-preview">{{ preview?.content.split('\n').map((line, i) => (i+1) + '  ' + line).join('\n') }}</pre>
+      <template v-if="preview?.messageId" #footer>
+        <el-select v-model="saveTarget" placeholder="选择目标经历" style="width: 180px">
+          <el-option v-for="p in archiveTargets" :key="p.id" :label="p.title" :value="p.id"/>
+        </el-select>
+        <el-button :disabled="!saveTarget || saving" @click="saveFile">确认收入档案</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="choosing" title="从当前档案选择材料">
+      <label v-for="e in archiveChoices" :key="e.id" class="material-line">
+        <input type="checkbox" v-model="archiveSelection" :value="e.id">{{ e.title }}
+      </label>
+      <template #footer><el-button @click="addEntries">加入本轮材料</el-button></template>
+    </el-dialog>
     <!-- 会话列表 -->
     <aside class="conv-rail">
       <button class="new-chat" @click="newConversation">
@@ -353,8 +472,8 @@ onMounted(async () => {
         <!-- 空态 -->
         <div v-if="messages.length === 0 && !streaming" class="chat-hero">
           <div class="hero-orb"><AppIcon name="chat" :size="26" /></div>
-          <h2 class="font-display">{{ archiveId ? '和这份经历聊聊天' : '和自己的笔记聊聊天' }}</h2>
-          <p class="hero-sub">{{ archiveId ? route.query.title : "根据笔记回答，并附来源" }}</p>
+          <h2 class="font-display">{{ archiveId ? '和这份经历聊聊天' : '和材料聊聊天' }}</h2>
+          <p class="hero-sub">{{ archiveId ? route.query.title : "添加课程报告或源码，选择本轮可以查阅的材料" }}</p>
           <div class="sug-row">
             <button v-for="s in (archiveId ? ['这份资料讲了什么？', '帮我整理需要复习的要点'] : suggestions)" :key="s" class="sug" @click="send(s)">{{ s }}</button>
           </div>
@@ -364,6 +483,12 @@ onMounted(async () => {
         <template v-for="(m, index) in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
+            <details v-if="m.materials?.length"><summary>本轮范围 · {{ m.materials.length }} 份</summary>
+              <div v-for="f in m.materials" :key="f.id">
+                <button class="cite-toggle" @click="previewFile(f,m.id)">{{ f.title }} · 预览 / 入档</button>
+                <button class="cite-toggle" @click="materials.some(i=>i.id===f.id) || materials.push({...f,checked:selected.length<4})">加入下次提问</button>
+              </div>
+            </details>
             <div v-if="m.tools?.length" class="tool-chips">
               <span v-for="(t, ti) in m.tools" :key="ti" class="tool-chip">⚙ {{ t.summary }}</span>
             </div>
@@ -408,7 +533,7 @@ onMounted(async () => {
                 <span class="attempt-count">已读 {{ attempt.sources.length }} 份</span>
               </summary>
               <p class="attempt-meta">
-                档案版本 {{ attempt.context.archive_revision }} · {{ attempt.context.provider }} · {{ attempt.context.model }}
+                {{ m.materials?.length ? "本轮材料快照" : "档案版本 " + attempt.context.archive_revision }} · {{ attempt.context.provider }} · {{ attempt.context.model }}
                 <template v-if="attemptSeconds(attempt)"> · {{ attemptSeconds(attempt) }}</template>
               </p>
               <p v-if="attempt.status === 'running'" class="attempt-meta">正在{{ stageLabels[attempt.stage] }}</p>
@@ -418,6 +543,7 @@ onMounted(async () => {
                   仍缺：{{ attempt.evidence_check.remaining.join('、') }}
                 </p>
               </template>
+              <ol v-if="attempt.events?.length"><li v-for="(event,i) in attempt.events" :key="i">{{ event }}</li></ol>
               <ul v-if="attempt.sources.length" class="attempt-sources">
                 <li v-for="source in attempt.sources" :key="source.source_id">
                   <button type="button" class="cite-toggle" @click="openEvidence(source, attempt)">{{ source.title }}</button>
@@ -448,7 +574,7 @@ onMounted(async () => {
         </div>
 
         <button v-if="activeId && canRetry" type="button" class="sug" @click="send(null, true)">
-          {{ activeConv?.portfolio_id ? '重试这次提问' : '继续回答上一问' }}
+          {{ activeConv?.portfolio_id || lastAttempt ? '重试这次提问' : '继续回答上一问' }}
         </button>
         <p v-if="errorMsg" class="stream-error">⚠ {{ errorMsg }}</p>
       </div>
@@ -481,7 +607,23 @@ onMounted(async () => {
       </teleport>
 
       <!-- 输入区 -->
-      <footer class="chat-input-wrap">
+      <footer class="chat-input-wrap" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
+        <div class="material-toolbar">
+          <input type="file" multiple hidden ref="picker" @change="addFiles(Array.from($event.target.files)); $event.target.value=''">
+          <button type="button" class="sug" @click="picker.click()">＋ 添加材料</button>
+          <button v-if="activeConv?.portfolio_id || (!activeId && archiveId)" class="sug" @click="chooseEntries">从档案选择</button>
+          <button v-if="messages.some(m=>m.materials?.length) && !sending && !streaming" class="cite-toggle" @click="removeMaterialSession">删除此材料会话</button>
+          <span v-if="hasScope">仅查勾选 · {{ selected.length }} / 4</span>
+          <button v-if="runningTurn || ['pending','running'].includes(lastAttempt?.status)" class="sug" @click="stopTurn">停止本次运行</button>
+        </div>
+        <div class="scope-list">
+          <div v-for="f in materials" :key="f.id" class="material-line">
+            <label><input type="checkbox" v-model="f.checked" :disabled="!!f.problem || f.loading || (!f.checked && selected.length>=4)"> {{ f.title }}</label>
+            <span v-if="f.problem || f.loading">{{ f.problem || '正在读取' }}</span>
+            <button v-else class="cite-toggle" @click="previewFile(f)">{{ f.truncated ? '预览前 32000 字' : '预览' }}</button>
+            <button class="cite-toggle" @click="materials=materials.filter(i=>i.id!==f.id)">移除</button>
+          </div>
+        </div>
         <div class="chat-input">
           <textarea
             v-model="input"
@@ -504,6 +646,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.material-toolbar,.material-line {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.35rem 0}
+.material-toolbar span,.material-line {font-size:.85rem}
+.scope-list {max-height:9rem;overflow:auto}
+.source-preview {max-height:50vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+
 .chat-layout {
   display: flex;
   height: 100vh;

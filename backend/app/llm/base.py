@@ -36,6 +36,10 @@ class LLMProvider(ABC):
     def chat_complete(self, messages: list[dict]) -> str:
         """非流式对话：一次性返回完整回复文本（内部拼接流式或走 stream:false）。"""
 
+    def chat_brief(self, messages: list[dict], limit: int) -> str:
+        """限长直接回答；没有专用参数的本机模拟使用普通回答。"""
+        return self.chat_complete(messages)
+
     def chat_raw(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """带工具的非流式对话：返回 provider 原始 message dict(可能含 tool_calls)。
 

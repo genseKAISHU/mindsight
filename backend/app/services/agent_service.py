@@ -297,6 +297,15 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
     if conversation is None:
         yield _sse_frame({"type": "error", "detail": "会话不存在"})
         return
+    from app.services.portfolio_attempts import materials_for
+    scoped = bool(messages and messages[-1].role == "user" and materials_for(messages[-1]))
+    if scoped:
+        if question_id != messages[-1].id or not attempt_id:
+            yield _sse_frame({"type": "state", "detail": "请查看这次材料提问的执行记录"})
+            return
+        from app.services.scoped_chat import stream_materials
+        yield from stream_materials(conversation_id, question_id, attempt_id, messages[-1].content)
+        return
     if conversation.portfolio_id is not None:
         from app.services.portfolio_agent import stream_portfolio_answer
         if (not messages or messages[-1].role != "user"

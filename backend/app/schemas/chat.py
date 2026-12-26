@@ -7,9 +7,17 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class ChatMaterial(BaseModel):
+    truncated: bool = False
+    id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=32000)
+
+
 class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
+    materials: list[ChatMaterial] | None = Field(default=None, min_length=1, max_length=4)
     question: str = Field(min_length=1, max_length=2000, description="用户提问")
     portfolio_id: int | None = Field(default=None, ge=1)
     conversation_id: int | None = Field(default=None, description="复用会话 id，空则新建")
@@ -31,7 +39,7 @@ class AttemptContext(BaseModel):
 
 
 class AttemptSource(BaseModel):
-    portfolio_id: int
+    portfolio_id: int | None
     source_id: UUID
     title: str
     revision: int
@@ -51,6 +59,7 @@ class AttemptOut(BaseModel):
     status: Literal["pending", "running", "succeeded", "failed", "interrupted"]
     stage: Literal["queued", "selection", "answer"]
     sources: list[AttemptSource] = Field(default_factory=list, max_length=4)
+    events: list[str] = Field(default_factory=list)
     evidence_check: AttemptEvidenceCheck | None = None
     created_at: datetime
     started_at: datetime | None = None
@@ -84,6 +93,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list | None
+    materials: list[ChatMaterial] = Field(default_factory=list)
     tools: list[dict] = Field(default_factory=list)
     attempts: list[AttemptOut] = Field(default_factory=list)
     created_at: datetime
