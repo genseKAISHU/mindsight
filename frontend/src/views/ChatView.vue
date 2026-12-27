@@ -19,7 +19,9 @@ import http from '../api/http'
 const route = useRoute()
 const router = useRouter()
 const archiveId = computed(() => Number(route.query.portfolio) || null)
-const reviewMode = ref(false)
+const reviewMode = ref('')
+const skills = ref({})
+const definition = computed(() => skills.value[reviewMode.value])
 const primaryId = ref('')
 const materials = ref([])
 const picker = ref(null)
@@ -194,7 +196,7 @@ function abortStream() {
 }
 
 function newConversation() {
-  reviewMode.value = false
+  reviewMode.value = ''
   primaryId.value = ''
   materials.value = []
   abortStream()
@@ -213,7 +215,7 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
-  reviewMode.value = false
+  reviewMode.value = ''
   primaryId.value = ''
   materials.value = []
   abortStream()
@@ -282,14 +284,14 @@ async function requestRetry(convId, messageId, previousAttemptId, signal) {
 }
 
 async function send(text, resume = false) {
-  const question = (text ?? input.value).trim() || (reviewMode.value ? '核对主材料中的说法，生成复盘草稿。' : '')
+  const question = (text ?? input.value).trim() || (definition.value?.prompt || '')
   let task
   if (!resume && reviewMode.value) {
-    if (selected.value.length < 2 || !selected.value.some(f => f.id === primaryId.value)) {
-      ElMessage.warning('请勾选至少两份材料，并指定主材料')
+    if (selected.value.length < definition.value.minimum || !selected.value.some(f => f.id === primaryId.value)) {
+      ElMessage.warning(`请至少勾选 ${definition.value.minimum} 份材料，并指定${definition.value.primary}`)
       return
     }
-    task = { skill: 'material_review', version: 1, primary_id: primaryId.value }
+    task = { skill: reviewMode.value, version: definition.value.version, primary_id: primaryId.value }
   }
   if ((!resume && !question) || sending.value || streaming.value) return
   if (!resume && hasScope.value && (selected.value.length < 1 || selected.value.length > 4)) {
@@ -428,6 +430,8 @@ function attemptSeconds(attempt) {
 
 onBeforeUnmount(abortStream)
 onMounted(async () => {
+  try { skills.value = (await http.get('/chat-skills')).data }
+  catch (e) { ElMessage.error('任务列表加载失败，请刷新重试') }
   await loadConversations()
   const requested = Number(route.query.conversation)
   if (conversations.value.some(c => c.id === requested)) await openConversation(requested)
@@ -501,7 +505,7 @@ onMounted(async () => {
             <small v-if="m.task">材料对照复盘 · v{{ m.task.version }}</small>
             <details v-if="m.materials?.length"><summary>本轮范围 · {{ m.materials.length }} 份</summary>
               <div v-for="f in m.materials" :key="f.id">
-                <button class="cite-toggle" @click="previewFile(f,m.id)">{{ m.task ? (m.task.primary_id === f.id ? '主材料 · ' : '对照材料 · ') : '' }}{{ f.title }} · 预览 / 入档</button>
+                <button class="cite-toggle" @click="previewFile(f,m.id)">{{ m.task ? ((m.task.primary_id === f.id ? skills[m.task.skill]?.primary : skills[m.task.skill]?.other) + ' · ') : '' }}{{ f.title }} · 预览 / 入档</button>
                 <button class="cite-toggle" @click="materials.some(i=>i.id===f.id) || materials.push({...f,checked:selected.length<4})">加入下次提问</button>
               </div>
             </details>
@@ -627,7 +631,7 @@ onMounted(async () => {
       <!-- 输入区 -->
       <footer class="chat-input-wrap" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
         <div class="material-toolbar">
-          <label>任务 <select v-model="reviewMode"><option :value="false">自由问答</option><option :value="true">材料对照复盘</option></select></label>
+          <label>任务 <select v-model="reviewMode"><option value="">自由问答</option><option v-for="(d,k) in skills" :key="k" :value="k">{{ d.title }}</option></select></label>
           <input type="file" multiple hidden ref="picker" @change="addFiles(Array.from($event.target.files)); $event.target.value=''">
           <button type="button" class="sug" @click="picker.click()">＋ 添加材料</button>
           <button v-if="activeConv?.portfolio_id || (!activeId && archiveId)" class="sug" @click="chooseEntries">从档案选择</button>
@@ -636,10 +640,10 @@ onMounted(async () => {
           <button v-if="runningTurn || ['pending','running'].includes(lastAttempt?.status)" class="sug" @click="stopTurn">停止本次运行</button>
         </div>
         <div v-if="reviewMode" class="material-toolbar">
-          <label>主材料 <select v-model="primaryId"><option value="">请选择</option>
+          <label>{{ definition.primary }} <select v-model="primaryId"><option value="">请选择</option>
             <option v-for="(f,index) in selected" :key="f.id" :value="f.id">{{ index+1 }} · {{ f.title }}</option>
           </select></label>
-          <span>其余勾选文件用于对照，生成可编辑的复盘草稿。</span>
+          <span>至少 {{ definition.minimum }} 份材料；其余勾选文件作为{{ definition.other }}。</span>
         </div>
         <div class="scope-list">
           <div v-for="f in materials" :key="f.id" class="material-line">

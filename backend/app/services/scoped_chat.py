@@ -75,12 +75,13 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
                 return
             yield event
         if task:
-            from app.services.review_skill import generate_draft
+            from app.services.review_skill import generate_contribution, generate_draft
             event = record("review", "整理对照项", "answer")
             if not event:
                 return
             yield event
-            draft = generate_draft(model, question, sources, task["primary_id"])
+            generate = generate_contribution if task["skill"] == "contribution_review" else generate_draft
+            draft = generate(model, question, sources, task["primary_id"])
             answer = f"已生成 {len(draft.rows)} 条复盘草稿。"
             result = attempts.finish(*identity, answer=answer, draft=draft)
             if result:

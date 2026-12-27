@@ -13,6 +13,7 @@ from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
     ChatMaterial,
+    REVIEW_SKILLS,
     ReviewTask,
     ReviewChanges,
     ChatAskOut,
@@ -44,6 +45,11 @@ def _get_conversation(db: Session, conversation_id: int) -> Conversation:
     if conversation is None:
         raise HTTPException(status_code=404, detail="会话不存在")
     return conversation
+
+
+@router.get("/chat-skills")
+def list_skills():
+    return REVIEW_SKILLS
 
 
 @router.post("/chat", response_model=ChatAskOut, response_model_exclude_none=True, status_code=201)

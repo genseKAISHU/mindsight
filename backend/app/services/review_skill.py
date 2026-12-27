@@ -1,6 +1,7 @@
 """材料对照复盘 v1。引用只绑定到本次工具实际读到的行。"""
 
 import json
+import re
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
@@ -84,7 +85,62 @@ def generate_draft(model, question, sources, primary):
             excerpt(source["content"], ref.start, ref.end)
             sides.append(source["source_id"] == primary)
         check_roles(row, sides)
+        row.owner = None
+        row.supplement = ""
         row.included = True
+    return ReviewDraft(original=rows, rows=rows)
+
+
+def generate_contribution(model, question, sources, primary):
+    """模型只选工程行号；已确认的人员归属只能来自独立分工记录或人工修订。"""
+    index, source = next((i, s) for i, s in enumerate(sources, 1) if s["source_id"] == primary)
+    lines = {int(n): body for n, body in (line.split("  ", 1) for line in source["content"].splitlines())
+             if body.strip()}
+    if not lines:
+        raise LLMError("工程片段没有可读行", code="review_reference")
+    schema = {"type": "object", "properties": {"line": {"type": "integer", "enum": list(lines)}},
+              "required": ["line"], "additionalProperties": False}
+    raw = model.chat_structured([{"role": "system", "content": "选最能说明问题的工程原文行。只返回含 line 的 JSON 对象。"},
+                                 {"role": "user", "content": question + "\n" + source["content"]}], schema, 100)
+    try:
+        selection = json.loads(raw)
+        if not isinstance(selection, dict) or set(selection) != {"line"} or type(selection["line"]) is not int:
+            raise ValueError()
+        line = selection["line"]
+        if line not in lines:
+            raise ValueError()
+    except (ValueError, TypeError) as exc:
+        raise LLMError("工程出处或返回格式无效", code="review_reference") from exc
+    def make_row(title, body, owner, number, loc):
+        return ReviewRow(claim=title, finding=body, owner=owner,
+                         status="待确认" if owner == "待确认" else "有依据",
+                         refs=[dict(source=number, start=loc, end=loc)])
+    rows = [make_row("工程原文 · " + source["title"], lines[line][:1200], "待确认", index, line)]
+    context_lines = [int(s.partition("  ")[0]) for s in source["content"].splitlines()]
+    rows[0].refs[0].start = max(context_lines[0], line - 3)
+    rows[0].refs[0].end = min(context_lines[-1], line + 3)
+    for number, record in enumerate(sources, 1):
+        if number == index:
+            continue
+        for numbered in record["content"].splitlines():
+            loc, body = numbered.split("  ", 1)
+            for part in re.split(r"(?<=[。！？])", body):
+                part = part.strip()
+                if not part or (part.startswith("【") and part.endswith("】")):
+                    continue
+                # 仅接受直接陈述的分工；不将分工投射到另一条工程摘录。
+                owner = "待确认"
+                if re.match(r"^(共同：|我(?:和|与)[^。！？]{1,18}共同负责)", part):
+                    owner = "共同"
+                elif re.match(r"^(队友：|(?:另.{1,4}成员|队友)(?:分别)?负责)", part):
+                    owner = "队友"
+                elif part.startswith(("本人：", "我负责", "本人负责")):
+                    owner = "本人"
+                if re.search(r"不确定|待确认|不记得|记不清|可能|也许|据说|是否|[？?]", part):
+                    owner = "待确认"
+                rows.append(make_row("分工原文 · " + record["title"], part[:1200], owner, number, int(loc)))
+                if len(rows) == 8:
+                    return ReviewDraft(original=rows, rows=rows)
     return ReviewDraft(original=rows, rows=rows)
 
 
@@ -109,6 +165,16 @@ def revise(db, cid, mid, aid, changes):
     updated = []
     for edit, original in zip(changes.rows, run.draft.original):
         row = ReviewRow(**edit.model_dump(), refs=original.refs)
+        if attempts.task_for(msg)["skill"] == "contribution_review":
+            if row.owner is None or (row.owner != original.owner and row.owner != "待确认" and not row.supplement):
+                raise HTTPException(422, "变更归属需要填写本人确认的分工")
+            if (row.claim, row.finding) != (original.claim, original.finding) and row.owner != "待确认" and not row.supplement:
+                raise HTTPException(422, "修订有归属的表述时，请填写本人确认的依据")
+            row.status = "待确认" if row.owner == "待确认" else "有依据"
+            updated.append(row)
+            continue
+        if row.owner is not None or row.supplement:
+            raise HTTPException(422, "此任务不接受人员归属")
         try:
             check_roles(row, [str(run.sources[r.source - 1].source_id) == primary for r in row.refs])
         except LLMError as exc:
@@ -127,6 +193,10 @@ def note(run):
         if not row.included:
             continue
         block = [f"### {row.claim}", f"{row.status} · {row.finding}"]
+        if row.owner is not None:
+            block.append("归属：" + row.owner)
+            if row.supplement:
+                block.append("本人补充：" + row.supplement)
         for ref in row.refs:
             s = run.sources[ref.source - 1]
             block.extend([f"[{ref.source}] {s.title} · 第 {ref.start}–{ref.end} 行",
@@ -153,8 +223,8 @@ def archive(db, cid, mid, aid, revision, pid):
     if existing and existing["content"] != content:
         raise HTTPException(409, "此草稿已有不同版本入档，可在档案中编辑")
     if not existing:
-        doc.entries = [*doc.entries, dict(id=key, kind="note", title="材料对照复盘 · " + run.draft.rows[0].claim[:50]
-                                          if run.draft.rows[0].included else "材料对照复盘", location="", content=content)]
+        title = "个人贡献复盘" if run.draft.original[0].owner is not None else "材料对照复盘"
+        doc.entries = [*doc.entries, dict(id=key, kind="note", title=title + " · " + next(r.claim[:50] for r in run.draft.rows if r.included), location="", content=content)]
         doc.revision += 1
         db.commit()
     return {"source_id": key}

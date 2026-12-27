@@ -138,9 +138,10 @@ def ask(db: Session, payload: ChatAskIn):
     message = Message(
         conversation_id=conversation.id, role="user", content=payload.question
     )
-    if payload.task and (len(payload.materials or []) < 2 or
-                         payload.task.primary_id not in {m.id for m in payload.materials}):
-        raise HTTPException(422, "复盘需要勾选一份主材料及一至三份对照材料")
+    from app.schemas.chat import REVIEW_SKILLS
+    if payload.task and (len(payload.materials or []) < REVIEW_SKILLS[payload.task.skill]["minimum"] or
+                         payload.task.primary_id not in {m.id for m in payload.materials or []}):
+        raise HTTPException(422, "所选材料不满足任务要求，请检查数量和材料角色")
     if payload.materials is not None:
         if len({item.id for item in payload.materials}) != len(payload.materials):
             raise HTTPException(422, "本轮材料标识重复")

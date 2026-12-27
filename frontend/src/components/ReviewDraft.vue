@@ -5,8 +5,9 @@ import http from '../api/http'
 
 const props = defineProps({attempt:Object, conversationId:Number, messageId:Number})
 const draft = ref(props.attempt.draft)
-function editable({claim, finding, status, included}) {
-  return {claim, finding, status, included}
+const contribution = computed(() => draft.value.original[0]?.owner != null)
+function editable({claim, finding, status, included, owner, supplement}) {
+  return {claim, finding, status, included, owner, supplement}
 }
 const rows = ref(draft.value.rows.map(editable))
 const dirty = computed(() => JSON.stringify(rows.value) !== JSON.stringify(draft.value.rows.map(editable)))
@@ -47,19 +48,25 @@ async function archive() {
 </script>
 <template>
   <section class="review">
-    <h3>材料对照复盘</h3>
+    <h3>{{ contribution ? '个人贡献复盘' : '材料对照复盘' }}</h3>
+    <p v-if="contribution">工程摘录与分工分别核对。草稿最多列出 8 条，未列出的分工可从已读材料回看。</p>
     <article v-for="(row,i) in rows" :key="i">
       <header><label><input v-model="row.included" type="checkbox"> 收入笔记</label>
         <small>{{ JSON.stringify(row) === JSON.stringify(editable(draft.original[i])) ? 'Agent 原稿' : '人工修订' }}</small></header>
-      <label>主材料说法<textarea v-model="row.claim" maxlength="1200" /></label>
-      <label>核对结果<textarea v-model="row.finding" maxlength="1200" /></label>
-      <select aria-label="初步判断" v-model="row.status"><option>有依据</option><option>有出入</option><option>待确认</option></select>
+      <label>{{ contribution ? "条目标题" : "主材料说法" }}<textarea v-model="row.claim" maxlength="1200" /></label>
+      <label>{{ contribution ? "依据表述" : "核对结果" }}<textarea v-model="row.finding" maxlength="1200" /></label>
+      <template v-if="contribution">
+        <label>归属<select v-model="row.owner"><option v-for="v in ['待确认','本人','共同','队友']" :key="v">{{ v }}</option></select></label>
+        <label>本人补充<textarea v-model="row.supplement" maxlength="1200" placeholder="修改归属时，记录你能确认的范围" /></label>
+        <button type="button" class="cite-toggle" @click="row.owner='待确认'; row.supplement='记不清，归属保留待确认。'">记不清</button>
+      </template>
+      <select v-else aria-label="初步判断" v-model="row.status"><option>有依据</option><option>有出入</option><option>待确认</option></select>
       <details v-for="(r,j) in draft.original[i].refs" :key="j">
         <summary>[{{ r.source }}] {{ attempt.sources[r.source-1].title }} · 第 {{ r.start }}–{{ r.end }} 行</summary>
         <pre>{{ snippet(r) }}</pre>
       </details>
       <details><summary>查看 Agent 原稿</summary><p>{{ draft.original[i].claim }}</p>
-        <p>{{ draft.original[i].status }} · {{ draft.original[i].finding }}</p></details>
+        <p>{{ draft.original[i].owner || draft.original[i].status }} · {{ draft.original[i].finding }}</p></details>
     </article>
     <el-button :disabled="!dirty || busy" @click="save">保存修订</el-button>
     <el-button :disabled="dirty || busy || !rows.some(r=>r.included)" @click="openPreview">预览入档</el-button>

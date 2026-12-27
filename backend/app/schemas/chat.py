@@ -14,8 +14,17 @@ class ChatMaterial(BaseModel):
     content: str = Field(min_length=1, max_length=32000)
 
 
+# 任务定义同时用于发送前提示和服务端校验。
+REVIEW_SKILLS = {
+    "material_review": dict(title="材料对照复盘", version=1, minimum=2, primary="主材料", other="对照材料",
+                            prompt="核对主材料中的说法，生成复盘草稿。"),
+    "contribution_review": dict(title="个人贡献复盘", version=1, minimum=1, primary="工程材料", other="分工记录",
+                                prompt="整理工程事实和人员分工，缺少依据的归属保留待确认。"),
+}
+
+
 class ReviewTask(BaseModel):
-    skill: Literal["material_review"]
+    skill: Literal["material_review", "contribution_review"]
     version: Literal[1]
     primary_id: UUID
 
@@ -26,6 +35,8 @@ class ReviewEdit(BaseModel):
     finding: str = Field(min_length=1, max_length=1200)
     status: Literal["有依据", "有出入", "待确认"]
     included: bool = True
+    owner: Literal["本人", "共同", "队友", "待确认"] | None = None
+    supplement: str = Field(default="", max_length=1200)
 
 
 class ReviewRef(BaseModel):
