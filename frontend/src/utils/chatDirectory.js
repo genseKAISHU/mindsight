@@ -1,3 +1,4 @@
+import { experimentFiles, experimentExcerpt } from './experimentEvidence.js'
 import { folderCandidates, searchFolder, sourcePath } from './folderEvidence.js'
 
 // 文件句柄只存在当前页。分支按层展开，模型返回的编号只对这一页有效。
@@ -32,6 +33,30 @@ export async function inspectDirectory(catalog, question, signal, choose, report
   const record = message => { trace.push(message.slice(0, 2490)); report([...trace]) }
   const readPaths = new Set()
   const queue = [{ node: root, path: root.name }]
+  const experimental = /实验|评估|训练结果/.test(question)
+  if (experimental) {
+    const {reports, notebooks} = experimentFiles(root)
+    for (const [kind, files] of [['报告', reports], ['Notebook', notebooks]]) {
+      if (!files.length) { record('未发现匹配的' + kind + '文件名'); continue }
+      const names = files.map(f=>sourcePath(f).slice(-280))
+      const {choices, shown} = await choose({question, branch:kind, names})
+      signal.throwIfAborted()
+      record(kind + '候选 · 本轮展示 ' + shown + ' 项')
+      for (const id of choices) {
+        if (materials.length >= 3) break
+        const file = files[id-1]
+        let hit
+        try { hit = await experimentExcerpt(file, signal) }
+        catch (e) { signal.throwIfAborted(); record('读取失败 · ' + sourcePath(file)); continue }
+        if (!hit) { record('无可用实验片段 · ' + sourcePath(file)); continue }
+        materials.push({id:crypto.randomUUID(), ...hit, truncated:true})
+        readPaths.add(sourcePath(file))
+        record('已读摘录 · ' + hit.content.split('\n')[0])
+        if (kind === '报告' && notebooks.length) break
+      }
+    }
+    if (materials.length) queue.length = 0
+  }
   let pages = 0
   while (queue.length && materials.length < 3) {
     signal.throwIfAborted()

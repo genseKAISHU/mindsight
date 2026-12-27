@@ -1,6 +1,10 @@
 """从浏览器选定的文档中读取带位置的文字，不保存文件。"""
 from io import BytesIO
 import posixpath
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import Literal
 from xml.etree import ElementTree as ET
@@ -55,11 +59,31 @@ def office_units(data, fmt):
                 "".join(t.text or "" for t in p.iterfind(".//{*}t")) for p in paragraphs)
 
 
+def doc_units(data):
+    tool = shutil.which("antiword")
+    if not tool and (git := shutil.which("git")):
+        candidate = Path(git).resolve().parent.parent / "mingw64/bin/antiword.exe"
+        if candidate.is_file():
+            tool = str(candidate)
+    if not tool:
+        raise ValueError("读取旧版 Word 需要本机安装 antiword")
+    with TemporaryDirectory() as working:
+        path = Path(working) / "source.doc"
+        path.write_bytes(data)
+        result = subprocess.run([tool, "-m", "UTF-8.txt", "-w", "0", str(path)],
+                                capture_output=True, timeout=20, check=False)
+    if result.returncode:
+        raise ValueError("无法提取旧版 Word 正文")
+    for number, line in enumerate(result.stdout.decode("utf8", errors="replace").splitlines(), 1):
+        if line.strip() and line.strip() != "[pic]":
+            yield f"提取文本第 {number} 行", line
+
+
 def extract(data, fmt):
     units = []
     length = 0
     try:
-        for label, text in pdf_units(data) if fmt == "pdf" else office_units(data, fmt):
+        for label, text in pdf_units(data) if fmt == "pdf" else doc_units(data) if fmt == "doc" else office_units(data, fmt):
             text = text.strip()
             if text:
                 length += len(text)
@@ -76,7 +100,7 @@ def extract(data, fmt):
 
 
 @router.post("/text")
-async def material_text(request: Request, fmt: Literal["pdf", "docx", "pptx"]):
+async def material_text(request: Request, fmt: Literal["pdf", "doc", "docx", "pptx"]):
     if request.headers.get("content-type") != "application/octet-stream":
         raise HTTPException(415, "请提交文档文件")
     data = bytearray()

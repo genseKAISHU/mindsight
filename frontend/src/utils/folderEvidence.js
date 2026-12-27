@@ -3,7 +3,7 @@ const formats = /\.(?:md|txt|rst|c|h|cpp|hpp|py|js|ts|ets|java|kt|vue|ino|scala|
 const ignoredDirs = new Set(['node_modules', 'build', 'dist', 'drivers', 'middlewares', 'vendor', 'venv', 'oh_modules', 'target', '__pycache__'])
 const maxFileBytes = 1024 * 1024
 const scanBudget = 32 * maxFileBytes
-export const documentFormat = name => name.match(/\.(pdf|docx|pptx)$/i)?.[1].toLowerCase()
+export const documentFormat = name => name.match(/\.(pdf|docx|doc|pptx)$/i)?.[1].toLowerCase()
 
 export const sourcePath = file => file.webkitRelativePath || file.name
 export const evidenceKey = entry => entry.location.trim() + '\n' + entry.content.trim()
@@ -12,7 +12,7 @@ export function folderCandidates(files) {
   return Array.from(files).filter(file => {
     const parts = sourcePath(file).split('/')
     const office = documentFormat(file.name)
-    return file.size > 0 && file.size <= (office ? scanBudget : maxFileBytes)
+    return file.size > 0 && file.size <= (office ? scanBudget : /\.ipynb$/i.test(file.name) ? 12 * maxFileBytes : maxFileBytes)
       && (office || formats.test(file.name)) && !file.name.startsWith('~$')
       && parts.every(part => !part.startsWith('.'))
       && parts.slice(1, -1).every(part => !ignoredDirs.has(part.toLowerCase()))
