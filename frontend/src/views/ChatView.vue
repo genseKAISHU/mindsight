@@ -613,7 +613,7 @@ onMounted(async () => {
             </div>
             <div class="bubble-ai md-body" v-html="renderMarkdown(m.content)"></div>
             <!-- 引用角标条 -->
-            <CourseInventory v-if="m.citations?.[0]?.course_inventory" :doc="m.citations[0].course_inventory" />
+            <CourseInventory v-if="m.citations?.[0]?.course_inventory" :doc="m.citations[0].course_inventory" :conversation-id="activeId" :message-id="m.id" />
             <div v-else-if="m.citations && m.citations.length" class="cite-bar">
               <button class="cite-toggle" @click="toggleCite(m.id)">
                 {{ m.citations[0]?.source_id ? "本轮读取" : "检索来源" }} {{ m.citations.length }} 条

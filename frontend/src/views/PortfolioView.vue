@@ -182,6 +182,9 @@ function updateEntryState(id, action) {
     }
   })
 }
+function inventoryConversation(entry) {
+  return entry.kind === 'note' && entry.content.match(/\[查看会话 \d+ 的原始清单\]\(\/chat\?conversation=(\d+)\)/)?.[1]
+}
 </script>
 
 <template>
@@ -232,6 +235,7 @@ function updateEntryState(id, action) {
           <button v-if="!savedEntryIds.has(entry.id)" type="button" @click="discardNewEntry(entry.id)">移除未保存条目</button>
           <button v-else type="button" :disabled="dirty" :title="dirty ? '请先保存档案编辑' : undefined"
             @click="updateEntryState(entry.id, 'remove')">移到最近移除</button>
+          <router-link v-if="inventoryConversation(entry)" :to="{path:'/chat',query:{conversation:inventoryConversation(entry)}}">查看会话 {{inventoryConversation(entry)}} 的原始清单</router-link>
           <label>标题<input v-model.trim="entry.title" required maxlength="200"></label>
           <label v-if="entry.kind === 'material'">文件路径或网址<input v-model="entry.location" maxlength="2048" placeholder="源码目录、报告路径或仓库地址"></label>
           <p v-if="entry.current_location">当前原件位置 · {{ entry.current_location.root }}/{{ entry.current_location.path }}</p>
