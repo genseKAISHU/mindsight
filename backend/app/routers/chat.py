@@ -15,6 +15,7 @@ from app.schemas.chat import (
     ChatMaterial,
     REVIEW_SKILLS,
     ReviewTask,
+    FolderVisit,
     ReviewChanges,
     ChatAskOut,
     ConversationDetailOut,
@@ -24,6 +25,8 @@ from app.schemas.chat import (
     RetryOut,
 )
 from app.services import agent_service, portfolio_attempts, rag_service, review_skill
+
+from app.services.directory_selection import DirectoryPage, choose
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -45,6 +48,11 @@ def _get_conversation(db: Session, conversation_id: int) -> Conversation:
     if conversation is None:
         raise HTTPException(status_code=404, detail="会话不存在")
     return conversation
+
+
+@router.post("/chat-directory/choose")
+def choose_directory(page: DirectoryPage):
+    return choose(page)
 
 
 @router.get("/chat-skills")
@@ -100,6 +108,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
         messages=[
             MessageOut.model_validate(m).model_copy(update={
                 "task": ReviewTask.model_validate(task) if (task := portfolio_attempts.task_for(m)) else None,
+                "folder": next((FolderVisit.model_validate(i["folder"]) for i in m.citations or [] if isinstance(i, dict) and i.get("folder") and "chat_materials_v1" in i), None),
                 "materials": [ChatMaterial.model_validate(item) for item in portfolio_attempts.materials_for(m) or []],
                 "tools": [item["event"] for item in (m.citations or [])
                           if isinstance(item, dict) and isinstance(item.get("event"), dict)] if m.role == "user" else [],

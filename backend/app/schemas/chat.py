@@ -1,7 +1,7 @@
 """RAG 问答相关请求 / 响应模型。"""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -61,9 +61,17 @@ class ReviewChanges(BaseModel):
     rows: list[ReviewEdit] = Field(min_length=1, max_length=8)
 
 
+class FolderVisit(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    eligible: int = Field(ge=1)
+    excluded: int = Field(ge=0)
+    trace: list[Annotated[str, Field(max_length=2500)]] = Field(max_length=52)
+
+
 class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
+    folder: FolderVisit | None = None
     task: ReviewTask | None = None
     materials: list[ChatMaterial] | None = Field(default=None, min_length=1, max_length=4)
     question: str = Field(min_length=1, max_length=2000, description="用户提问")
@@ -142,6 +150,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list | None
+    folder: FolderVisit | None = None
     task: ReviewTask | None = None
     materials: list[ChatMaterial] = Field(default_factory=list)
     tools: list[dict] = Field(default_factory=list)

@@ -139,6 +139,8 @@ def ask(db: Session, payload: ChatAskIn):
         conversation_id=conversation.id, role="user", content=payload.question
     )
     from app.schemas.chat import REVIEW_SKILLS
+    if payload.folder and (not payload.materials or payload.task or len(payload.materials) > min(3, payload.folder.eligible)):
+        raise HTTPException(422, "目录问答需要本次读取的一至三份摘录")
     if payload.task and (len(payload.materials or []) < REVIEW_SKILLS[payload.task.skill]["minimum"] or
                          payload.task.primary_id not in {m.id for m in payload.materials or []}):
         raise HTTPException(422, "所选材料不满足任务要求，请检查数量和材料角色")
@@ -146,6 +148,8 @@ def ask(db: Session, payload: ChatAskIn):
         if len({item.id for item in payload.materials}) != len(payload.materials):
             raise HTTPException(422, "本轮材料标识重复")
         message.citations = [{"chat_materials_v1": [item.model_dump(mode="json") for item in payload.materials]}]
+        if payload.folder:
+            message.citations[0]["folder"] = payload.folder.model_dump()
         if payload.task:
             message.citations[0]["task"] = payload.task.model_dump(mode="json")
     elif any(any(isinstance(i, dict) and "chat_materials_v1" in i for i in m.citations or [])

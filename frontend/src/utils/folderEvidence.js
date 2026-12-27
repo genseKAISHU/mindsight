@@ -1,5 +1,5 @@
 // 在浏览器中查找文件，只把用户挑选的片段交给档案编辑器。
-const formats = /\.(?:md|txt|rst|c|h|cpp|hpp|py|js|ts|ets|java|kt|vue|ino|ipynb)$/i
+const formats = /\.(?:md|txt|rst|c|h|cpp|hpp|py|js|ts|ets|java|kt|vue|ino|scala|sql|ipynb)$/i
 const ignoredDirs = new Set(['node_modules', 'build', 'dist', 'drivers', 'middlewares', 'vendor', 'venv', 'oh_modules', 'target', '__pycache__'])
 const maxFileBytes = 1024 * 1024
 const scanBudget = 32 * maxFileBytes

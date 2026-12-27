@@ -3,7 +3,7 @@
  * 对话页(/chat): 基于个人卡片的 RAG 问答。
  * 左侧会话列表,主区流式气泡 + 引用溯源。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
@@ -15,6 +15,7 @@ import { getCard } from '../api/cards'
 import { renderMarkdown } from '../utils/md'
 import { relativeTime } from '../utils/time'
 import http from '../api/http'
+import { catalogDirectory, inspectDirectory } from '../utils/chatDirectory'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,6 +26,38 @@ const definition = computed(() => skills.value[reviewMode.value])
 const primaryId = ref('')
 const materials = ref([])
 const picker = ref(null)
+const folderPicker = ref(null)
+const directory = shallowRef(null)
+const folderTrace = ref([])
+const canPickFolder = computed(() => !activeId.value && !archiveId.value && !materials.value.length && !reviewMode.value)
+const scanProgress = ref('')
+let scanController
+function cancelScan() {
+  scanController?.abort()
+  scanController = null
+  scanProgress.value = ''
+}
+async function pickFolder(event) {
+  const element = event.target
+  if (!element.files.length) return
+  cancelScan()
+  const controller = new AbortController()
+  scanController = controller
+  scanProgress.value = '正在统计课程目录…'
+  try {
+    const result = await catalogDirectory(element.files, controller.signal, (done,total) => {
+      scanProgress.value = `正在统计目录 · ${done} / ${total}`
+    })
+    controller.signal.throwIfAborted()
+    directory.value = result
+    folderTrace.value = []
+    if (!result.root.count) ElMessage.warning('这个目录没有支持的文本、源码或办公文档')
+  } catch (e) {
+    if (!controller.signal.aborted) ElMessage.error(e.message)
+  } finally {
+    if (scanController === controller) { cancelScan(); element.value = '' }
+  }
+}
 const archiveChoices = ref([])
 const archiveSelection = ref([])
 const choosing = ref(false)
@@ -37,6 +70,7 @@ const hasScope = computed(() => materials.value.length || messages.value.some(m 
 const selected = computed(() => materials.value.filter(f => f.checked && !f.problem))
 
 async function addFiles(files) {
+  if (directory.value || scanProgress.value) return
   const target = materials.value
   for (const file of files) {
     const item = { id: crypto.randomUUID(), title: file.name.slice(0, 200), checked: false, content: '', problem: '', loading: true }
@@ -74,8 +108,8 @@ function addEntries() {
   }
   choosing.value = false
 }
-async function previewFile(file, messageId = null) {
-  preview.value = { ...file, messageId }
+async function previewFile(file, messageId = null, folderExcerpt = false) {
+  preview.value = { ...file, messageId, folderExcerpt }
   saveTarget.value = null
   if (messageId) {
     try { archiveTargets.value = (await http.get('/portfolios')).data } catch(e) { ElMessage.error(e.message) }
@@ -183,7 +217,17 @@ async function loadConversations() {
 }
 
 /** 打断进行中的流,并清空所有流式状态 */
+function stopFolderSelection() {
+  streamAbort?.abort()
+  input.value = messages.value.findLast(m => m.id < 0)?.content || input.value
+  messages.value = messages.value.filter(m => m.id > 0)
+  sending.value = false
+}
+
 function abortStream() {
+  cancelScan()
+  directory.value = null
+  folderTrace.value = []
   runningTurn.value = null
   viewToken++
   clearTimeout(statusTimer)
@@ -284,6 +328,7 @@ async function requestRetry(convId, messageId, previousAttemptId, signal) {
 }
 
 async function send(text, resume = false) {
+  if (scanProgress.value) return
   const question = (text ?? input.value).trim() || (definition.value?.prompt || '')
   let task
   if (!resume && reviewMode.value) {
@@ -298,6 +343,7 @@ async function send(text, resume = false) {
     ElMessage.warning('请勾选 1–4 份本轮材料')
     return
   }
+  if (!resume && directory.value && !directory.value.root.count) return
   if (!resume) input.value = ''
   const myAbort = new AbortController()
   const token = ++viewToken
@@ -313,8 +359,21 @@ async function send(text, resume = false) {
   let needsRefresh = false
   try {
     if (!resume) {
-      const { data } = await askQuestion({ question, task, materials: selected.value.length ? selected.value.map(({id,title,content,truncated}) => ({id,title,content,truncated: !!truncated})) : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      let scope = selected.value.map(({id,title,content,truncated}) => ({id,title,content,truncated: !!truncated}))
+      let folder
+      if (directory.value) {
+        folderTrace.value = []
+        const scan = await inspectDirectory(directory.value, question, myAbort.signal,
+          async payload => (await http.post('/chat-directory/choose', payload, {signal:myAbort.signal, timeout:90000})).data,
+          lines => { if (!myAbort.signal.aborted) folderTrace.value = lines })
+        myAbort.signal.throwIfAborted()
+        scope = scan.materials
+        folder = scan.folder
+      }
+      const { data } = await askQuestion({ question, task, folder, materials: scope.length ? scope : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
+      directory.value = null
+      folderTrace.value = []
       convId = data.conversation_id
       activeId.value = convId
       rememberConversation(convId)
@@ -449,7 +508,7 @@ onMounted(async () => {
         :to="{ path: '/', query: { portfolio: evidence.portfolio_id, source: evidence.source_id } }">{{ evidenceStatus === 'removed' ? '查看最近移除中的来源' : '打开档案中的来源' }}</router-link>
     </el-dialog>
     <el-dialog :model-value="Boolean(preview)" :title="preview?.title" @close="preview = null">
-      <p>{{ preview?.truncated ? '仅保存前 32000 个字符' : '本轮可用正文' }}</p>
+      <p>{{ preview?.folderExcerpt ? '本轮保留的目录摘录' : preview?.truncated ? '仅保存前 32000 个字符' : '本轮可用正文' }}</p>
       <pre class="source-preview">{{ preview?.content.split('\n').map((line, i) => (i+1) + '  ' + line).join('\n') }}</pre>
       <template v-if="preview?.messageId" #footer>
         <el-select v-model="saveTarget" placeholder="选择目标经历" style="width: 180px">
@@ -492,7 +551,7 @@ onMounted(async () => {
         <div v-if="messages.length === 0 && !streaming" class="chat-hero">
           <div class="hero-orb"><AppIcon name="chat" :size="26" /></div>
           <h2 class="font-display">{{ archiveId ? '和这份经历聊聊天' : '和材料聊聊天' }}</h2>
-          <p class="hero-sub">{{ archiveId ? route.query.title : "添加课程报告或源码，选择本轮可以查阅的材料" }}</p>
+          <p class="hero-sub">{{ archiveId ? route.query.title : "选择课程目录，让 Agent 查找材料；也可以直接添加文件" }}</p>
           <div class="sug-row">
             <button v-for="s in (archiveId ? ['这份资料讲了什么？', '帮我整理需要复习的要点'] : suggestions)" :key="s" class="sug" @click="send(s)">{{ s }}</button>
           </div>
@@ -502,10 +561,14 @@ onMounted(async () => {
         <template v-for="(m, index) in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
-            <small v-if="m.task">材料对照复盘 · v{{ m.task.version }}</small>
+            <details v-if="m.folder" open><summary>{{ m.folder.name }} · 已读 {{ m.materials.length }} 份摘录</summary>
+              <p>可检索 {{ m.folder.eligible }} 份，尚未读到 {{ m.folder.eligible - m.materials.length }} 份；类型、大小或目录规则排除 {{ m.folder.excluded }} 份。</p>
+              <ul><li v-for="line in m.folder.trace" :key="line">{{ line }}</li></ul>
+            </details>
+            <small v-if="m.task">{{ skills[m.task.skill]?.title }} · v{{ m.task.version }}</small>
             <details v-if="m.materials?.length"><summary>本轮范围 · {{ m.materials.length }} 份</summary>
               <div v-for="f in m.materials" :key="f.id">
-                <button class="cite-toggle" @click="previewFile(f,m.id)">{{ m.task ? ((m.task.primary_id === f.id ? skills[m.task.skill]?.primary : skills[m.task.skill]?.other) + ' · ') : '' }}{{ f.title }} · 预览 / 入档</button>
+                <button class="cite-toggle" @click="previewFile(f,m.id,!!m.folder)">{{ m.task ? ((m.task.primary_id === f.id ? skills[m.task.skill]?.primary : skills[m.task.skill]?.other) + ' · ') : '' }}{{ f.title }} · 预览 / 入档</button>
                 <button class="cite-toggle" @click="materials.some(i=>i.id===f.id) || materials.push({...f,checked:selected.length<4})">加入下次提问</button>
               </div>
             </details>
@@ -631,14 +694,24 @@ onMounted(async () => {
       <!-- 输入区 -->
       <footer class="chat-input-wrap" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
         <div class="material-toolbar">
-          <label>任务 <select v-model="reviewMode"><option value="">自由问答</option><option v-for="(d,k) in skills" :key="k" :value="k">{{ d.title }}</option></select></label>
+          <label>任务 <select v-model="reviewMode" :disabled="!!directory || !!scanProgress"><option value="">自由问答</option><option v-for="(d,k) in skills" :key="k" :value="k">{{ d.title }}</option></select></label>
           <input type="file" multiple hidden ref="picker" @change="addFiles(Array.from($event.target.files)); $event.target.value=''">
-          <button type="button" class="sug" @click="picker.click()">＋ 添加材料</button>
+          <input type="file" webkitdirectory multiple hidden ref="folderPicker" @change="pickFolder">
+          <button v-if="canPickFolder && !directory && !scanProgress" type="button" class="sug" @click="folderPicker.click()">选择目录</button>
+          <button v-if="!directory && !scanProgress" type="button" class="sug" @click="picker.click()">＋ 添加材料</button>
           <button v-if="activeConv?.portfolio_id || (!activeId && archiveId)" class="sug" @click="chooseEntries">从档案选择</button>
           <button v-if="messages.some(m=>m.materials?.length) && !sending && !streaming" class="cite-toggle" @click="removeMaterialSession">删除此材料会话</button>
           <span v-if="hasScope">仅查勾选 · {{ selected.length }} / 4</span>
           <button v-if="runningTurn || ['pending','running'].includes(lastAttempt?.status)" class="sug" @click="stopTurn">停止本次运行</button>
         </div>
+        <p v-if="scanProgress" role="status">{{ scanProgress }} <button class="cite-toggle" @click="cancelScan(); folderPicker.value=''">取消</button></p>
+        <section v-if="directory" aria-live="polite">
+          <strong>{{ directory.root.name }}</strong> · {{ directory.root.count }} 份可检索文件
+          <button v-if="!sending" class="cite-toggle" @click="directory=null;folderTrace=[]">移除目录</button>
+          <button v-if="sending" class="sug" @click="stopFolderSelection">停止选材</button>
+          <p>发送后由本机模型分层选材，最多读取三份摘录。</p>
+          <ul v-if="folderTrace.length"><li v-for="line in folderTrace" :key="line">{{ line }}</li></ul>
+        </section>
         <div v-if="reviewMode" class="material-toolbar">
           <label>{{ definition.primary }} <select v-model="primaryId"><option value="">请选择</option>
             <option v-for="(f,index) in selected" :key="f.id" :value="f.id">{{ index+1 }} · {{ f.title }}</option>
@@ -664,7 +737,7 @@ onMounted(async () => {
               e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'
             }"
           ></textarea>
-          <button class="send" aria-label="发送提问" :disabled="(!input.trim() && !reviewMode) || sending || streaming" @click="send()">
+          <button class="send" aria-label="发送提问" :disabled="!!scanProgress || (!input.trim() && !reviewMode) || sending || streaming" @click="send()">
             <AppIcon name="send" :size="16" />
           </button>
         </div>

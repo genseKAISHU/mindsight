@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.llm import LLMError, get_llm
 from app.models.portfolio import Portfolio
+from app.services.directory_selection import clipped
 from app.services import portfolio_export, portfolio_recovery
 
 router = APIRouter(prefix="/api/portfolios", tags=["经历档案"])
@@ -308,9 +309,15 @@ def inspect_folder(portfolio_id: int, payload: FolderTask, db: Session = Depends
     """模型选择浏览器可读的文件编号，后端没有文件系统读取权。"""
     doc = find(db, portfolio_id)
     notes = [entry["title"] + " " + entry["content"][:350] for entry in doc.entries if entry["kind"] == "note"]
-    context = {"问题": payload.question, "经历": doc.title, "概况": doc.overview[:600],
-               "笔记": notes[-6:], "已读取片段": [item.model_dump() for item in payload.observed],
-               "待选文件": dict(enumerate(payload.paths, 1))}
+    context = {"问题": clipped(payload.question, 750), "经历": clipped(doc.title, 180), "概况": clipped(doc.overview, 400),
+               "笔记": [clipped(note, 180) for note in notes[-4:]],
+               "已读取片段": [{"path": clipped(item.path, 180), "excerpt": clipped(item.excerpt, 300)} for item in payload.observed],
+               "待选文件": {}}
+    for number, path in enumerate(payload.paths, 1):
+        context["待选文件"][number] = path if len(path.encode("utf8")) < 360 else "…" + path.encode("utf8")[-356:].decode("utf8", errors="ignore")
+        if len(json.dumps(context["待选文件"], ensure_ascii=False).encode("utf8")) > 2400:
+            del context["待选文件"][number]
+            break
     db.commit()
     tool = {"type": "function", "function": {"name": "inspect_files",
         "description": "选择最多四份与问题、本人分工直接相关的文件，可以指定希望查找的正文关键词。",
@@ -338,12 +345,12 @@ def inspect_folder(portfolio_id: int, payload: FolderTask, db: Session = Depends
         files = args.get("files") if isinstance(args, dict) else None
         for item in files if isinstance(files, list) else []:
             n = item.get("number") if isinstance(item, dict) else None
-            if type(n) is int and 1 <= n <= len(payload.paths):
+            if type(n) is int and n in context["待选文件"]:
                 keyword = item.get("keyword")
                 selected.setdefault(n, keyword.strip()[:80] if isinstance(keyword, str) else "")
     if not selected and not payload.observed:
         raise HTTPException(502, "模型没有选出有效文件，可以调整问题或按关键词查找")
-    return {"files": [{"number": n, "keyword": k} for n, k in list(selected.items())[:payload.limit]]}
+    return {"files": [{"number": n, "keyword": k} for n, k in list(selected.items())[:payload.limit]], **({"shown": len(context["待选文件"])} if len(context["待选文件"]) < len(payload.paths) else {})}
 
 
 @router.post("/{portfolio_id}/draft")

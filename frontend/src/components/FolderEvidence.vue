@@ -100,6 +100,7 @@ async function inspect() {
         observed: hits.map(hit => ({ path: hit.location, excerpt: hit.content }))
       }, { signal: task.signal, timeout: 180000 })
       task.signal.throwIfAborted()
+      if (data.shown) trace.value.push(`本轮按输入预算实际展示 ${data.shown} / ${remaining.length} 条路径`)
       trace.value.push(`第 ${round + 1} 轮选中 ${data.files.length} 份文件`)
       for (const { number, keyword } of data.files) {
         const file = remaining[number - 1]
