@@ -7,6 +7,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
+import CourseInventory from '../components/CourseInventory.vue'
+import { inventoryIndex, investigate } from '../utils/courseInventory'
 import ReviewDraft from '../components/ReviewDraft.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoteCard from '../components/NoteCard.vue'
@@ -363,6 +365,29 @@ async function send(text, resume = false) {
       let folder
       if (directory.value) {
         folderTrace.value = []
+        const index = /实验/.test(question) ? inventoryIndex(directory.value.root) : null
+        if (index?.rows.length) {
+          const ctl = {signal:myAbort.signal}
+          const rows = index.rows.map(r=>({number:r.number,title:r.title,reports:r.files.map(f=>f.webkitRelativePath)}))
+          const {data:session} = await http.post('/course-inventories', {question, rows, notebooks:index.notebooks.map(f=>f.webkitRelativePath)}, ctl)
+          myAbort.signal.throwIfAborted()
+          convId = session.conversation_id
+          activeId.value = convId
+          rememberConversation(convId)
+          needsRefresh = true
+          await loadConversations()
+          await refreshHistory(convId,token)
+          for (const [i,row] of index.rows.entries()) {
+            myAbort.signal.throwIfAborted()
+            folderTrace.value = ['正在核对实验 '+row.number+' · '+row.title]
+            const evidence = await investigate(row,index.notebooks,question,
+              async payload => (await http.post('/chat-directory/choose',payload,{...ctl,timeout:90000})).data,myAbort.signal)
+            myAbort.signal.throwIfAborted()
+            await http.put('/course-inventories/'+convId+'/'+session.message_id+'/rows/'+i,evidence,ctl)
+            await refreshHistory(convId, token)
+          }
+          return
+        }
         const scan = await inspectDirectory(directory.value, question, myAbort.signal,
           async payload => (await http.post('/chat-directory/choose', payload, {signal:myAbort.signal, timeout:90000})).data,
           lines => { if (!myAbort.signal.aborted) folderTrace.value = lines })
@@ -444,6 +469,7 @@ async function send(text, resume = false) {
     }
   } finally {
     if (streamAbort === myAbort) {
+      if (convId && directory.value && activeId.value === convId) { directory.value=null; folderTrace.value=[] }
       if (needsRefresh && convId) await refreshHistory(convId, token).catch(() => {})
       if (streamAbort === myAbort) {
         sending.value = false
@@ -587,7 +613,8 @@ onMounted(async () => {
             </div>
             <div class="bubble-ai md-body" v-html="renderMarkdown(m.content)"></div>
             <!-- 引用角标条 -->
-            <div v-if="m.citations && m.citations.length" class="cite-bar">
+            <CourseInventory v-if="m.citations?.[0]?.course_inventory" :doc="m.citations[0].course_inventory" />
+            <div v-else-if="m.citations && m.citations.length" class="cite-bar">
               <button class="cite-toggle" @click="toggleCite(m.id)">
                 {{ m.citations[0]?.source_id ? "本轮读取" : "检索来源" }} {{ m.citations.length }} 条
                 <AppIcon name="tag" :size="11" style="margin-left:4px" />
