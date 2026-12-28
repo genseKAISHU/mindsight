@@ -1,0 +1,50 @@
+<script setup>
+import { computed } from 'vue'
+
+const props = defineProps({ run: { type: Object, required: true }, number: Number })
+const calls = computed(() => props.run.steps.filter(s => ['model', 'embedding'].includes(s.kind)))
+const models = computed(() => [...new Set(calls.value.map(s => s.name))].join('、'))
+const labels = { model: '对话模型', embedding: '向量模型', tool: '工具', event: '流程' }
+const status = { ok: '完成', partial: '阶段记录', failed: '失败', blocked: '已拦截', interrupted: '中断', running: '进行中' }
+function duration(ms) {
+  if (ms == null) return '耗时未采集'
+  return ms >= 1000 ? (ms / 1000).toFixed(2) + ' 秒' : ms + ' ms'
+}
+function total(key) {
+  const relevant = calls.value.filter(s => key === 'input_tokens' || s.kind === 'model')
+  if (!relevant.length) return '不适用'
+  if (relevant.some(s => s[key] == null)) return '未完整返回'
+  return relevant.reduce((n, s) => n + s[key], 0)
+}
+</script>
+
+<template>
+  <details class="run-trace">
+    <summary>运行明细 {{ number }} · {{ status[run.status] }} · {{ calls.length }} 次模型调用 · {{ duration(run.duration_ms) }}</summary>
+    <div class="run-body">
+      <p>{{ models || '未调用模型' }} · 输入 {{ total('input_tokens') }} / 输出 {{ total('output_tokens') }} token</p>
+      <ol>
+        <li v-for="(s, i) in run.steps" :key="i">
+          <div><b>{{ labels[s.kind] }}</b> {{ s.name }} · {{ duration(s.duration_ms) }}
+            <span v-if="s.status && s.status !== 'ok'"> · {{ status[s.status] }}</span>
+          </div>
+          <small v-if="s.kind === 'model' || s.kind === 'embedding'">
+            输入 {{ s.input_tokens ?? '未返回' }} / 输出 {{ s.kind === 'embedding' ? '不适用' : (s.output_tokens ?? '未返回') }} token
+          </small>
+          <small v-if="s.detail">{{ s.detail }}</small>
+        </li>
+      </ol>
+    </div>
+  </details>
+</template>
+
+<style scoped>
+.run-trace { align-self: stretch; color: var(--ink-2); font-size: .8rem; margin: .4rem 0; }
+summary { cursor: pointer; width: fit-content; line-height: 1.7; }
+.run-body { margin: .35rem 0; padding: .25rem .8rem; border-inline-start: 2px solid var(--line); }
+p, ol { margin: .35rem 0; }
+ol { padding-inline-start: 1.3rem; }
+li { padding: .25rem 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+b { color: var(--primary); }
+small { display: block; font-size: inherit; }
+</style>

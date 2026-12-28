@@ -91,6 +91,13 @@ def test_failed_tool_turn_can_retry_and_keeps_executed_trace(client, db, monkeyp
     assert history[0]["tools"][0]["name"] == "get_stats"
     second = [json.loads(line) for line in client.get(url).text.splitlines() if line]
     assert second[-1]["type"] == "done"
+    assert first[-1]["run"]["status"] == "failed"
+    assert second[-1]["run"]["id"] != first[-1]["run"]["id"]
+    db.rollback()
+    question = client.get(f"/api/conversations/{turn['conversation_id']}").json()["messages"][0]
+    assert question["runs"] == [first[-1]["run"], second[-1]["run"]]
+    assert all(any(s["name"] == "get_stats" and s["duration_ms"] >= 0 for s in run["steps"])
+               for run in question["runs"])
 
 
 def test_tool_search_cards(client, db):
@@ -410,3 +417,24 @@ def test_tool_mode_valid_only_for_ordinary_turn(client):
                   {"materials": [{"id": str(uuid4()), "title": "附件", "content": "示例"}]}):
         assert client.post("/api/chat", json={"question": "测试", "tool_mode": "write", **extra}).status_code == 422
     assert client.post("/api/chat", json={"question": "测试", "tool_mode": "other"}).status_code == 422
+
+
+def test_ollama_trace_keeps_reported_zero_and_omits_missing_usage(client, db, monkeypatch):
+    import httpx
+    from app.llm.ollama_provider import OllamaProvider
+    from app.services import agent_service
+
+    provider = OllamaProvider(base_url="http://localhost", model="requested")
+    monkeypatch.setattr(agent_service, "get_llm", lambda: provider)
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(200, json={
+        "model": "served", "message": {"content": "模拟回答"}, "prompt_eval_count": 0,
+    }))
+    cid = client.post("/api/chat", json={"question": "只需回复"}).json()["conversation_id"]
+    frames = [json.loads(s) for s in client.get(f"/api/chat/{cid}/stream").text.splitlines() if s]
+    assert frames[-1]["type"] == "done"
+    db.rollback()
+    saved = client.get(f"/api/conversations/{cid}").json()["messages"][0]["runs"]
+    assert saved == [frames[-1]["run"]]
+    model, = [s for s in saved[0]["steps"] if s["kind"] == "model"]
+    assert model["name"] == "served" and model["input_tokens"] == 0
+    assert "output_tokens" not in model and model["duration_ms"] >= 0

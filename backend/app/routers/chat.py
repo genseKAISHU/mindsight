@@ -26,6 +26,7 @@ from app.schemas.chat import (
     RetryOut,
 )
 from app.services import agent_service, portfolio_attempts, rag_service, review_skill
+from app.services.run_trace import runs_for
 
 from app.services.directory_selection import DirectoryPage, choose
 
@@ -109,6 +110,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
         messages=[
             MessageOut.model_validate(m).model_copy(update={
                 "tool_mode": stored_tool_mode(m) if m.role == "user" else None,
+                "runs": runs_for(m) if m.role == "user" else [],
                 "task": ReviewTask.model_validate(task) if (task := portfolio_attempts.task_for(m)) else None,
                 "folder": next((FolderVisit.model_validate(i["folder"]) for i in m.citations or [] if isinstance(i, dict) and i.get("folder") and "chat_materials_v1" in i), None),
                 "materials": [ChatMaterial.model_validate(item) for item in portfolio_attempts.materials_for(m) or []],

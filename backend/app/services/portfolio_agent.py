@@ -3,8 +3,10 @@
 import json
 import logging
 import re
+from time import perf_counter_ns
 
 from app.llm import LLMError, get_llm, read_chat_config
+from app.llm.telemetry import elapsed_ms, measure
 from app.schemas.chat import AttemptEvidenceCheck
 from app.services import portfolio_attempts, portfolio_comparison
 from app.services.rag_service import _sse_frame
@@ -92,9 +94,11 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                 for entry in selected]
 
     try:
+        started = perf_counter_ns()
         catalog = [{"编号": i, "类型": e["kind"], "标题": e["title"], "摘要": e["content"][:90]}
                    for i, e in enumerate(entries, 1)]
-        yield _sse_frame({"type": "tool", "name": "list_sources", "summary": f"查找《{title}》中的 {len(entries)} 条来源"})
+        yield _sse_frame({"type": "tool", "name": "list_sources", "duration_ms": elapsed_ms(started),
+                          "summary": f"查找《{title}》中的 {len(entries)} 条来源"})
         llm = get_llm(chat_config=model)
         numbers, method = choose_sources(llm, catalog, question, history) if catalog else ([], "无来源")
         named = named_files(entries, question)
@@ -120,7 +124,9 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
                 else:
                     tool, purpose = "find_note", "查找记载本人和队友分工的笔记"
                 yield _sse_frame({"type": "tool", "name": tool, "summary": purpose})
-                extra, _ = choose_sources(llm, subset, f"{purpose}，只选最相关的一份。相关内容：{context}", [])
+                with measure("tool", tool) as step:
+                    step["detail"] = purpose
+                    extra, _ = choose_sources(llm, subset, f"{purpose}，只选最相关的一份。相关内容：{context}", [])
                 if extra:
                     numbers = numbers[:3] + [remaining[extra[0] - 1][0]]
         if catalog and not numbers and comparison is None:
@@ -132,23 +138,30 @@ def stream_portfolio_answer(conversation_id, portfolio_id, history, question, qu
             numbers = portfolio_comparison.reserve_slot(comparison, numbers, snapshots)
             initial = portfolio_comparison.assess(comparison, snapshots(numbers))
             if initial.missing:
-                added = portfolio_comparison.supplement(comparison, numbers, len(entries), snapshots)
+                with measure("tool", "supplement_evidence") as step:
+                    added = portfolio_comparison.supplement(comparison, numbers, len(entries), snapshots)
+                    step["detail"] = "定向补查 · " + "、".join(initial.missing)
                 numbers = [*numbers, *added]
             comparison_answer = portfolio_comparison.assess(comparison, snapshots(numbers)) if added else initial
             check = AttemptEvidenceCheck(requested=list(initial.missing), remaining=list(comparison_answer.missing),
                                          added_source_ids=[entries[n - 1]["id"] for n in added])
-        citations = snapshots(numbers)
+        citations = []
+        for n in numbers:
+            with measure("tool", "read_sources") as step:
+                citation = snapshots([n])[0]
+                step["detail"] = citation["title"]
+                citations.append(citation)
         if not portfolio_attempts.checkpoint(*identity, "answer", citations, evidence_check=check):
             yield _sse_frame({"type": "state"})
             return
         for n, citation in zip(numbers, citations):
             if check and check.requested and n == (added[0] if added else None):
-                yield _sse_frame({"type": "tool", "name": "supplement_evidence",
+                yield _sse_frame({"type": "tool", "name": "supplement_evidence", "measured": True,
                                   "summary": "定向补查 · " + "、".join(check.requested)})
             origin = "定向补查" if n in added else "提问点名" if n in named else method
-            yield _sse_frame({"type": "tool", "name": "read_sources", "summary": origin + " · " + citation["title"]})
+            yield _sse_frame({"type": "tool", "name": "read_sources", "measured": True, "summary": origin + " · " + citation["title"]})
         if check and check.requested and not added:
-            yield _sse_frame({"type": "tool", "name": "supplement_evidence", "summary": "定向补查未找到可用依据"})
+            yield _sse_frame({"type": "tool", "name": "supplement_evidence", "measured": True, "summary": "定向补查未找到可用依据"})
         if comparison_answer is not None:
             answer = comparison_answer.render()
             if comparison_answer.lines:

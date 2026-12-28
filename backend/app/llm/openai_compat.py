@@ -13,10 +13,18 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from app import config
+from app.llm.telemetry import measure, reported
 from app.llm.base import LLMError, LLMProvider
 
 CHAT_TIMEOUT = 120.0
 EMBED_TIMEOUT = 60.0
+
+
+def _record_usage(step, response):
+    usage = response.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    reported(step, response.get("model"), usage.get("prompt_tokens"), usage.get("completion_tokens"))
 
 
 class OpenAICompatProvider(LLMProvider):
@@ -78,39 +86,42 @@ class OpenAICompatProvider(LLMProvider):
     def chat(self, messages: list[dict]) -> Iterator[str]:
         """流式对话：解析 SSE 行 `data: {...}`，yield choices[0].delta.content。"""
         payload = {"model": self.model, "messages": messages, "stream": True}
-        try:
-            with httpx.stream(
-                "POST", self._chat_url(), json=payload,
-                headers=self._headers(), timeout=self.timeout,
-            ) as resp:
-                if resp.status_code != 200:
-                    raise LLMError(f"模型服务返回 HTTP {resp.status_code}")
-                finished = False
-                for line in resp.iter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[len("data:"):].strip()
-                    if data == "[DONE]":
-                        finished = True
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError as exc:
-                        raise LLMError(f"SSE 响应解析失败: {exc}") from exc
-                    if not isinstance(chunk, dict):
-                        raise LLMError("模型服务流式响应格式异常")
-                    if chunk.get("error"):
-                        raise LLMError("模型服务报告流式生成错误")
-                    # delta.content 可能为 None（首帧 role、末帧 finish_reason）
-                    piece = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
-                    if piece:
-                        yield piece
-                if not finished:
-                    raise LLMError("模型服务流式响应提前结束")
-        except LLMError:
-            raise
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            raise LLMError(f"无法连接模型服务: {exc}") from exc
+        url, headers = self._chat_url(), self._headers()
+        with measure("model", self.model) as step:
+            try:
+                with httpx.stream(
+                    "POST", url, json=payload,
+                    headers=headers, timeout=self.timeout,
+                ) as resp:
+                    if resp.status_code != 200:
+                        raise LLMError(f"模型服务返回 HTTP {resp.status_code}")
+                    finished = False
+                    for line in resp.iter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[len("data:"):].strip()
+                        if data == "[DONE]":
+                            finished = True
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError as exc:
+                            raise LLMError(f"SSE 响应解析失败: {exc}") from exc
+                        if not isinstance(chunk, dict):
+                            raise LLMError("模型服务流式响应格式异常")
+                        if chunk.get("error"):
+                            raise LLMError("模型服务报告流式生成错误")
+                        # delta.content 可能为 None（首帧 role、末帧 finish_reason）
+                        _record_usage(step, chunk)
+                        piece = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
+                        if piece:
+                            yield piece
+                    if not finished:
+                        raise LLMError("模型服务流式响应提前结束")
+            except LLMError:
+                raise
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                raise LLMError(f"无法连接模型服务: {exc}") from exc
 
     def chat_complete(self, messages: list[dict]) -> str:
         content = self.chat_raw(messages).get("content")
@@ -123,22 +134,26 @@ class OpenAICompatProvider(LLMProvider):
         payload = {"model": self.model, "messages": self._wire_messages(messages), "stream": False}
         if tools:
             payload["tools"] = tools
-        try:
-            resp = httpx.post(self._chat_url(), json=payload, headers=self._headers(), timeout=self.timeout)
-        except httpx.TimeoutException as exc:
-            raise LLMError("无法连接模型服务：响应超时", code="model_timeout") from exc
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            raise LLMError("无法连接模型服务") from exc
-        if resp.status_code != 200:
-            hint = "，请确认模型和网关支持 Chat Completions 工具调用" if tools and resp.status_code in (400, 422) else ""
-            raise LLMError(f"模型服务返回 HTTP {resp.status_code}{hint}")
-        try:
-            message = resp.json()["choices"][0]["message"]
-            if not isinstance(message, dict):
-                raise TypeError
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise LLMError("模型服务响应格式异常") from exc
-        return message
+        url, headers = self._chat_url(), self._headers()
+        with measure("model", self.model) as step:
+            try:
+                resp = httpx.post(url, json=payload, headers=headers, timeout=self.timeout)
+            except httpx.TimeoutException as exc:
+                raise LLMError("无法连接模型服务：响应超时", code="model_timeout") from exc
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                raise LLMError("无法连接模型服务") from exc
+            if resp.status_code != 200:
+                hint = "，请确认模型和网关支持 Chat Completions 工具调用" if tools and resp.status_code in (400, 422) else ""
+                raise LLMError(f"模型服务返回 HTTP {resp.status_code}{hint}")
+            try:
+                data = resp.json()
+                message = data["choices"][0]["message"]
+                _record_usage(step, data)
+                if not isinstance(message, dict):
+                    raise TypeError
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise LLMError("模型服务响应格式异常") from exc
+            return message
 
     # ---------- 向量化 ----------
 
@@ -147,19 +162,23 @@ class OpenAICompatProvider(LLMProvider):
         if not texts:
             return []
         payload = {"model": self.model, "input": list(texts)}
-        try:
-            resp = httpx.post(
-                self._embed_url(), json=payload,
-                headers=self._headers(), timeout=min(EMBED_TIMEOUT, self.timeout),
-            )
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            raise LLMError(f"无法连接模型服务: {exc}") from exc
-        if resp.status_code != 200:
-            raise LLMError(f"向量化失败（HTTP {resp.status_code}）")
-        try:
-            data = resp.json()["data"]
-            if not isinstance(data, list) or len(data) != len(texts):
-                raise ValueError
-            return [item["embedding"] for item in sorted(data, key=lambda d: d.get("index", 0))]
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise LLMError("向量化响应格式或数量异常") from exc
+        url, headers = self._embed_url(), self._headers()
+        with measure("embedding", self.model) as step:
+            try:
+                resp = httpx.post(
+                    url, json=payload,
+                    headers=headers, timeout=min(EMBED_TIMEOUT, self.timeout),
+                )
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                raise LLMError(f"无法连接模型服务: {exc}") from exc
+            if resp.status_code != 200:
+                raise LLMError(f"向量化失败（HTTP {resp.status_code}）")
+            try:
+                body = resp.json()
+                data = body["data"]
+                _record_usage(step, body)
+                if not isinstance(data, list) or len(data) != len(texts):
+                    raise ValueError
+                return [item["embedding"] for item in sorted(data, key=lambda d: d.get("index", 0))]
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise LLMError("向量化响应格式或数量异常") from exc

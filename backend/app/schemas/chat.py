@@ -164,6 +164,7 @@ class MessageOut(BaseModel):
     task: ReviewTask | None = None
     materials: list[ChatMaterial] = Field(default_factory=list)
     tools: list[dict] = Field(default_factory=list)
+    runs: list[dict] = Field(default_factory=list)
     tool_mode: ToolMode | None = None
     attempts: list[AttemptOut] = Field(default_factory=list)
     created_at: datetime

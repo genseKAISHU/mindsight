@@ -22,6 +22,8 @@ from sqlalchemy import inspect, select
 from app.database import SessionLocal
 from app.llm import get_llm
 from app.llm.base import LLMError
+from app.llm.telemetry import measure
+from app.services.run_trace import traced
 from app.models import Card, Conversation, Message
 from app.schemas.chat import stored_tool_mode
 from app.services import rag_service
@@ -307,7 +309,8 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
             yield _sse_frame({"type": "state", "detail": "请查看这次材料提问的执行记录"})
             return
         from app.services.scoped_chat import stream_materials
-        yield from stream_materials(conversation_id, question_id, attempt_id, messages[-1].content, task_for(messages[-1]))
+        stream = stream_materials(conversation_id, question_id, attempt_id, messages[-1].content, task_for(messages[-1]))
+        yield from traced(stream, conversation_id, question_id, attempt_id)
         return
     if conversation.portfolio_id is not None:
         from app.services.portfolio_agent import stream_portfolio_answer
@@ -316,8 +319,9 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
             yield _sse_frame({"type": "state", "detail": "请查看这条提问在会话中的记录"})
             return
         history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
-        yield from stream_portfolio_answer(conversation_id, conversation.portfolio_id, history,
-                                           messages[-1].content, messages[-1].id, attempt_id)
+        stream = stream_portfolio_answer(conversation_id, conversation.portfolio_id, history,
+                                        messages[-1].content, messages[-1].id, attempt_id)
+        yield from traced(stream, conversation_id, messages[-1].id, attempt_id)
         return
 
     if not messages or messages[-1].role != "user":
@@ -327,6 +331,10 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
     if question_id is not None and question_id != messages[-1].id:
         yield _sse_frame({"type": "state", "detail": "会话已更新，请查看对应提问"})
         return
+    yield from traced(_ordinary_answer(conversation_id, messages, summary), conversation_id, messages[-1].id)
+
+
+def _ordinary_answer(conversation_id, messages, summary):
     mode = stored_tool_mode(messages[-1]) or "read"
     allowed = {"chat": (), "read": ("search_cards", "get_stats"),
                "write": ("search_cards", "get_stats", "create_card")}[mode]
@@ -335,7 +343,11 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
 
     # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)
     try:
-        hits = rag_service.retrieve(question) if mode != "chat" else []
+        hits = []
+        if mode != "chat":
+            with measure("tool", "retrieve") as step:
+                hits = rag_service.retrieve(question)
+                step["detail"] = f"检索到 {len(hits)} 条速记"
     except Exception:  # noqa: BLE001
         hits = []
 
@@ -411,22 +423,26 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
                 fn = call.get("function", {})
                 name = fn.get("name", "")
                 args = _parse_tool_args(fn.get("arguments"))
-                if name not in allowed:
-                    result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS else "未知工具"}
-                elif name == "create_card":
-                    try:
-                        result = _tool_create_card(args, conversation_id=conversation_id,
-                                                   question_id=messages[-1].id, action_index=write_index)
-                    except Exception as exc:
-                        result = {"error": str(exc)[:200]}
-                    write_index += 1
-                else:
-                    result = execute_tool(name, args)
-                summary_text = (f"工具 {name} 执行失败：{result['error']}" if "error" in result else
-                                _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(result))
+                with measure("tool", name) as step:
+                    if name not in allowed:
+                        result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS else "未知工具"}
+                    elif name == "create_card":
+                        try:
+                            result = _tool_create_card(args, conversation_id=conversation_id,
+                                                       question_id=messages[-1].id, action_index=write_index)
+                        except Exception as exc:
+                            result = {"error": str(exc)[:200]}
+                        write_index += 1
+                    else:
+                        result = execute_tool(name, args)
+                    summary_text = (f"工具 {name} 执行失败：{result['error']}" if "error" in result else
+                                    _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(result))
+                    if "error" in result:
+                        step["status"] = "failed" if name in allowed else "blocked"
+                    step["detail"] = summary_text
                 if name != "create_card" or "error" in result:
                     _record_tool_event(conversation_id, messages[-1].id, {"name": name, "summary": summary_text})
-                yield _sse_frame({"type": "tool", "name": name, "summary": summary_text})
+                yield _sse_frame({"type": "tool", "name": name, "summary": summary_text, "measured": True})
                 tool_result = {"role": "tool", "tool_name": name, "name": name,
                                "content": json.dumps(result, ensure_ascii=False)[:1200]}
                 if call.get("id"):

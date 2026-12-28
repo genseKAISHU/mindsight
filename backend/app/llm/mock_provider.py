@@ -7,6 +7,7 @@ import math
 from collections.abc import Iterator
 
 from app.llm.base import LLMProvider
+from app.llm.telemetry import measure
 
 # 哈希向量维度（64 维 = sha256 hexdigest 恰好 64 个字符）
 EMBED_DIM = 64
@@ -32,12 +33,13 @@ class MockProvider(LLMProvider):
 
     def chat(self, messages: list[dict]) -> Iterator[str]:
         """逐字 yield 回声文本，模拟流式输出。"""
-        for ch in self._echo(messages):
-            yield ch
+        with measure("model", "mock"):
+            yield from self._echo(messages)
 
     def chat_complete(self, messages: list[dict]) -> str:
         """返回完整回声文本。"""
-        return self._echo(messages)
+        with measure("model", "mock"):
+            return self._echo(messages)
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """每个文本的 sha256 hexdigest（64 个十六进制字符）映射为 64 维非负单位向量。

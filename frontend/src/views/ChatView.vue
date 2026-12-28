@@ -11,6 +11,7 @@ import AnswerDraft from '../components/AnswerDraft.vue'
 import CourseInventory from '../components/CourseInventory.vue'
 import { inventoryIndex, investigate } from '../utils/courseInventory'
 import ReviewDraft from '../components/ReviewDraft.vue'
+import RunTrace from '../components/RunTrace.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoteCard from '../components/NoteCard.vue'
 import { askQuestion, listConversations, getConversation, keepPersonalNote, retryQuestion, streamAnswer } from '../api/chat'
@@ -429,7 +430,7 @@ async function send(text, resume = false) {
     streaming.value = true
     streamText.value = ''
     streamTools.value = []
-    needsRefresh ||= Boolean(attemptId)
+    needsRefresh = true
     await streamAnswer(convId, {
       signal: myAbort.signal,
       questionId,
@@ -441,6 +442,10 @@ async function send(text, resume = false) {
       },
       onTool(frame) {
         if (myAbort.signal.aborted) return
+        if (frame.run) {
+          const turn = messages.value.find(m => m.id === questionId)
+          if (turn) turn.runs = [...(turn.runs || []).filter(r => r.id !== frame.run.id), frame.run]
+        }
         streamTools.value.push({ name: frame.name, summary: frame.summary })
         scrollToBottom()
       },
@@ -601,6 +606,8 @@ onMounted(async () => {
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
             <small v-if="m.tool_mode" class="attempt-meta">本轮权限 · {{ toolModes[m.tool_mode].label }}</small>
+            <RunTrace v-for="(run, ri) in m.runs" :key="run.id" :run="run" :number="ri + 1" />
+            <small v-if="!m.runs?.length && messages[index + 1]?.role === 'assistant' && !streaming" class="attempt-meta">此条提问没有运行计量记录</small>
             <details v-if="m.folder" open><summary>{{ m.folder.name }} · 已读 {{ m.materials.length }} 份摘录</summary>
               <p>可检索 {{ m.folder.eligible }} 份，尚未读到 {{ m.folder.eligible - m.materials.length }} 份；类型、大小或目录规则排除 {{ m.folder.excluded }} 份。</p>
               <ul><li v-for="line in m.folder.trace" :key="line">{{ line }}</li></ul>

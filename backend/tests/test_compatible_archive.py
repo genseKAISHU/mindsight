@@ -151,6 +151,9 @@ def test_compatible_api_reads_and_persists_archive_sources(client, db, model_gat
     assert events[-1]["type"] == "done"
     assert events[-1]["citations"][0]["source_id"] == entry["id"]
     assert len(requests) == 2
+    calls = [step for step in events[-1]["run"]["steps"] if step["kind"] == "model"]
+    assert [step["name"] for step in calls] == [model, model]
+    assert all("input_tokens" not in step and "output_tokens" not in step for step in calls)
     assert all(path == "/v1/chat/completions" and key == "Bearer synthetic" for path, key, _ in requests)
     assert requests[0][2]["tools"][0]["function"]["name"] == "read_sources"
     assert "tools" not in requests[1][2]

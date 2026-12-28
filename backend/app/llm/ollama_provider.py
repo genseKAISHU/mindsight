@@ -9,6 +9,7 @@ from collections.abc import Iterator
 import httpx
 
 from app import config
+from app.llm.telemetry import measure, reported
 from app.llm.base import LLMError, LLMProvider
 
 # 超时设置：生成模型可能较慢（本地 CPU/GPU 推理），嵌入相对快
@@ -45,28 +46,35 @@ class OllamaProvider(LLMProvider):
         """流式对话：解析 NDJSON，每行取 message.content 并 yield。"""
         url = f"{self._base_url()}/api/chat"
         payload = {"model": self._model(), "messages": messages, "stream": True}
-        try:
-            with httpx.stream("POST", url, json=payload, timeout=CHAT_TIMEOUT) as resp:
-                if resp.status_code != 200:
-                    # 读取错误体给用户可读的提示
-                    body = resp.read().decode("utf-8", errors="replace")[:300]
-                    raise LLMError(f"Ollama 返回 {resp.status_code}: {body}")
-                for line in resp.iter_lines():
-                    if not line.strip():
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError as exc:
-                        raise LLMError(f"Ollama 流式响应解析失败: {exc}") from exc
-                    if "error" in chunk:
-                        raise LLMError(f"Ollama 错误: {chunk['error']}")
-                    piece = chunk.get("message", {}).get("content", "")
-                    if piece:
-                        yield piece
-        except LLMError:
-            raise
-        except httpx.HTTPError as exc:
-            raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
+        with measure("model", payload["model"]) as step:
+            try:
+                with httpx.stream("POST", url, json=payload, timeout=CHAT_TIMEOUT) as resp:
+                    if resp.status_code != 200:
+                        # 读取错误体给用户可读的提示
+                        body = resp.read().decode("utf-8", errors="replace")[:300]
+                        raise LLMError(f"Ollama 返回 {resp.status_code}: {body}")
+                    finished = False
+                    for line in resp.iter_lines():
+                        if not line.strip():
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            raise LLMError(f"Ollama 流式响应解析失败: {exc}") from exc
+                        if "error" in chunk:
+                            raise LLMError(f"Ollama 错误: {chunk['error']}")
+                        if chunk.get("done") is True:
+                            finished = True
+                            reported(step, chunk.get("model"), chunk.get("prompt_eval_count"), chunk.get("eval_count"))
+                        piece = chunk.get("message", {}).get("content", "")
+                        if piece:
+                            yield piece
+                    if not finished:
+                        raise LLMError("Ollama 流式响应提前结束")
+            except LLMError:
+                raise
+            except httpx.HTTPError as exc:
+                raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
 
     def chat_complete(self, messages: list[dict]) -> str:
         """非流式对话：stream:false 一次拿全量回复。"""
@@ -100,24 +108,26 @@ class OllamaProvider(LLMProvider):
 
     def _post_chat(self, payload: dict) -> dict:
         url = f"{self._base_url()}/api/chat"
-        try:
-            resp = httpx.post(url, json=payload, timeout=CHAT_TIMEOUT)
-        except httpx.TimeoutException as exc:
-            raise LLMError(f"无法连接 Ollama 服务: {exc}", code="model_timeout") from exc
-        except httpx.HTTPError as exc:
-            raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
-        if resp.status_code != 200:
-            error_code = "model_error"
-            if resp.status_code == 500 and "model runner has unexpectedly stopped" in resp.text[:300].casefold():
-                error_code = "model_runner_stopped"
-            raise LLMError(f"Ollama 返回 {resp.status_code}: {resp.text[:300]}", code=error_code)
-        data = resp.json()
-        if "error" in data:
-            raise LLMError(f"Ollama 错误: {data['error']}")
-        message = data.get("message") or {}
-        if not isinstance(message, dict):
-            raise LLMError("Ollama 返回的 message 结构异常")
-        return message
+        with measure("model", payload["model"]) as step:
+            try:
+                resp = httpx.post(url, json=payload, timeout=CHAT_TIMEOUT)
+            except httpx.TimeoutException as exc:
+                raise LLMError(f"无法连接 Ollama 服务: {exc}", code="model_timeout") from exc
+            except httpx.HTTPError as exc:
+                raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
+            if resp.status_code != 200:
+                error_code = "model_error"
+                if resp.status_code == 500 and "model runner has unexpectedly stopped" in resp.text[:300].casefold():
+                    error_code = "model_runner_stopped"
+                raise LLMError(f"Ollama 返回 {resp.status_code}: {resp.text[:300]}", code=error_code)
+            data = resp.json()
+            if "error" in data:
+                raise LLMError(f"Ollama 错误: {data['error']}")
+            reported(step, data.get("model"), data.get("prompt_eval_count"), data.get("eval_count"))
+            message = data.get("message") or {}
+            if not isinstance(message, dict):
+                raise LLMError("Ollama 返回的 message 结构异常")
+            return message
 
     # ---------- 向量化 ----------
 
@@ -127,16 +137,18 @@ class OllamaProvider(LLMProvider):
             return []
         url = f"{self._base_url()}/api/embed"
         payload = {"model": self._embed_model(), "input": list(texts)}
-        try:
-            resp = httpx.post(url, json=payload, timeout=EMBED_TIMEOUT)
-        except httpx.HTTPError as exc:
-            raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
-        if resp.status_code != 200:
-            raise LLMError(f"Ollama 向量化失败({resp.status_code}): {resp.text[:300]}")
-        data = resp.json()
-        if "error" in data:
-            raise LLMError(f"Ollama 向量化错误: {data['error']}")
-        embeddings = data.get("embeddings")
-        if not embeddings or len(embeddings) != len(texts):
-            raise LLMError("Ollama 向量化返回数量与输入不一致")
-        return embeddings
+        with measure("embedding", payload["model"]) as step:
+            try:
+                resp = httpx.post(url, json=payload, timeout=EMBED_TIMEOUT)
+            except httpx.HTTPError as exc:
+                raise LLMError(f"无法连接 Ollama 服务: {exc}") from exc
+            if resp.status_code != 200:
+                raise LLMError(f"Ollama 向量化失败({resp.status_code}): {resp.text[:300]}")
+            data = resp.json()
+            if "error" in data:
+                raise LLMError(f"Ollama 向量化错误: {data['error']}")
+            reported(step, data.get("model"), data.get("prompt_eval_count"))
+            embeddings = data.get("embeddings")
+            if not embeddings or len(embeddings) != len(texts):
+                raise LLMError("Ollama 向量化返回数量与输入不一致")
+            return embeddings

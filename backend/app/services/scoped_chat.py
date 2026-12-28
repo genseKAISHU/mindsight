@@ -1,9 +1,11 @@
 """临时材料问答：工具只接收本轮不可变文本，不接受路径。"""
 
 import re
+from time import perf_counter_ns
 from urllib.parse import urlparse
 
 from app.llm import LLMError, get_llm, read_chat_config
+from app.llm.telemetry import elapsed_ms
 from app.services import portfolio_attempts as attempts
 from app.services.resume_evidence import course_resume, resume_evidence
 from app.services.portfolio_agent import validate_answer_references
@@ -33,17 +35,19 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
     identity = conversation_id, question_id, attempt.id
     sources = []
 
-    def record(name, detail, stage="selection"):
+    def record(name, detail, stage="selection", *, started=None):
+        timing = {"duration_ms": elapsed_ms(started)} if started is not None else {}
         if not attempts.checkpoint(*identity, stage, sources, event=detail):
             return None
-        return _sse_frame({"type": "tool", "name": name, "summary": detail})
+        return _sse_frame({"type": "tool", "name": name, "summary": detail, **timing})
 
     try:
         if config.provider != "mock" and (config.provider != "ollama" or
                 urlparse(config.base_url).hostname not in {"127.0.0.1", "localhost", "::1"}):
             raise LLMError("本轮附件仅限本机模型", code="local_required")
         model = get_llm(chat_config=config)
-        event = record("list_materials", "本轮范围 · " + "、".join(i["title"] for i in scope[1]))
+        started = perf_counter_ns()
+        event = record("list_materials", "本轮范围 · " + "、".join(i["title"] for i in scope[1]), started=started)
         if not event:
             return
         yield event
@@ -62,13 +66,15 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
             lines = item["content"].splitlines() or [item["content"]]
             terms = [term, *re.findall(r"[A-Za-z_][A-Za-z_0-9]*|\d+", question)]
             for query in list(dict.fromkeys(terms))[:4]:
+                started = perf_counter_ns()
                 hits = [i for i, line in enumerate(lines) if query.casefold() in line.casefold()]
-                event = record("search_text", f"搜索《{item['title']}》中的「{query}」 · 命中 {len(hits)} 行")
+                event = record("search_text", f"搜索《{item['title']}》中的「{query}」 · 命中 {len(hits)} 行", started=started)
                 if not event:
                     return
                 yield event
                 if hits:
                     break
+            started = perf_counter_ns()
             start, end, content = read_window(lines, hits)
             compact = None if task else resume_evidence(question, lines)
             if compact:
@@ -76,7 +82,7 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
                 content = compact
             sources.append(dict(portfolio_id=None, source_id=item["id"], title=item["title"],
                                 revision=1, content=content))
-            event = record("read_lines", f"核对《{item['title']}》的版本说明和已保存输出" if compact else f"读取《{item['title']}》第 {start}–{end} 行")
+            event = record("read_lines", f"核对《{item['title']}》的版本说明和已保存输出" if compact else f"读取《{item['title']}》第 {start}–{end} 行", started=started)
             if not event:
                 return
             yield event
