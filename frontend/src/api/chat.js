@@ -37,11 +37,9 @@ export async function streamAnswer(conversationId, { onDelta, onTool, onDone, on
   let reader
   try {
     const params = new URLSearchParams()
-    if (attemptId) {
-      params.set('question_id', questionId)
-      params.set('attempt_id', attemptId)
-    }
-    const suffix = attemptId ? `?${params}` : ''
+    if (questionId) params.set('question_id', questionId)
+    if (attemptId) params.set('attempt_id', attemptId)
+    const suffix = params.size ? `?${params}` : ''
     const resp = await fetch(`/api/chat/${conversationId}/stream${suffix}`, {
       headers: { Accept: 'text/event-stream' },
       signal

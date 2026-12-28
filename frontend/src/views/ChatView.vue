@@ -191,6 +191,14 @@ let viewToken = 0
 const suggestions = ['关于 RAG 我记过什么?', '帮我回顾这周的学习']
 
 const activeConv = computed(() => conversations.value.find((c) => c.id === activeId.value) || null)
+const toolModes = {
+  chat: { label: '仅对话', detail: '只使用当前会话上下文。' },
+  read: { label: '可查记录', detail: '可检索速记、查看统计。' },
+  write: { label: '可写速记', detail: '可查询记录，并按要求新建速记；写入权限仅限这条提问。' },
+}
+const toolMode = ref('read')
+const ordinaryTurn = computed(() => (activeId.value ? activeConv.value && !activeConv.value.portfolio_id : !archiveId.value)
+  && !hasScope.value && !reviewMode.value && !directory.value && !scanProgress.value)
 const lastUser = computed(() => messages.value.at(-1)?.role === 'user' ? messages.value.at(-1) : null)
 const lastAttempt = computed(() => lastUser.value?.attempts?.at(-1))
 const canRetry = computed(() => lastUser.value?.id > 0 && !sending.value && !streaming.value &&
@@ -243,6 +251,7 @@ function abortStream() {
 }
 
 function newConversation() {
+  toolMode.value = 'read'
   reviewMode.value = ''
   primaryId.value = ''
   materials.value = []
@@ -262,6 +271,7 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
+  toolMode.value = 'read'
   reviewMode.value = ''
   primaryId.value = ''
   materials.value = []
@@ -354,7 +364,8 @@ async function send(text, resume = false) {
   streamAbort = myAbort
   sending.value = true
   errorMsg.value = ''
-  if (!resume) messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null })
+  const mode = ordinaryTurn.value ? toolMode.value : undefined
+  if (!resume) messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null, tool_mode: mode })
   scrollToBottom()
   let convId = activeId.value
   let questionId = lastUser.value?.id
@@ -396,8 +407,9 @@ async function send(text, resume = false) {
         scope = scan.materials
         folder = scan.folder
       }
-      const { data } = await askQuestion({ question, task, folder, materials: scope.length ? scope : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      const { data } = await askQuestion({ question, task, folder, tool_mode: mode, materials: scope.length ? scope : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
+      if (toolMode.value === 'write') toolMode.value = 'read'
       directory.value = null
       folderTrace.value = []
       convId = data.conversation_id
@@ -588,6 +600,7 @@ onMounted(async () => {
         <template v-for="(m, index) in messages" :key="m.id">
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
+            <small v-if="m.tool_mode" class="attempt-meta">本轮权限 · {{ toolModes[m.tool_mode].label }}</small>
             <details v-if="m.folder" open><summary>{{ m.folder.name }} · 已读 {{ m.materials.length }} 份摘录</summary>
               <p>可检索 {{ m.folder.eligible }} 份，尚未读到 {{ m.folder.eligible - m.materials.length }} 份；类型、大小或目录规则排除 {{ m.folder.excluded }} 份。</p>
               <ul><li v-for="line in m.folder.trace" :key="line">{{ line }}</li></ul>
@@ -722,6 +735,14 @@ onMounted(async () => {
 
       <!-- 输入区 -->
       <footer class="chat-input-wrap" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
+        <fieldset v-if="ordinaryTurn" class="turn-permissions" :disabled="sending || streaming">
+          <legend>本轮权限</legend>
+          <label v-for="(option, key) in toolModes" :key="key">
+            <input type="radio" name="turn-permission" :value="key" v-model="toolMode" />
+            <span>{{ option.label }}</span>
+          </label>
+          <small aria-live="polite">{{ toolModes[toolMode].detail }}</small>
+        </fieldset>
         <div class="material-toolbar">
           <label>任务 <select v-model="reviewMode" :disabled="!!directory || !!scanProgress"><option value="">自由问答</option><option v-for="(d,k) in skills" :key="k" :value="k">{{ d.title }}</option></select></label>
           <input type="file" multiple hidden ref="picker" @change="addFiles(Array.from($event.target.files)); $event.target.value=''">
@@ -777,6 +798,14 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.turn-permissions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; border: 0; padding: 0; margin: 0 0 .5rem; }
+.turn-permissions legend { font-size: .75rem; color: var(--ink-2); margin-bottom: .25rem; }
+.turn-permissions label { position: relative; cursor: pointer; }
+.turn-permissions input { position: absolute; opacity: 0; }
+.turn-permissions span { display: inline-block; padding: .28rem .6rem; border-radius: var(--radius-sm); color: var(--ink-2); font-size: .82rem; }
+.turn-permissions input:checked + span { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.turn-permissions input:focus-visible + span { outline: 2px solid var(--primary); }
+.turn-permissions small { margin-inline-start: .35rem; color: var(--ink-2); }
 .material-toolbar,.material-line {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.35rem 0}
 .material-toolbar span,.material-line {font-size:.85rem}
 .scope-list {max-height:9rem;overflow:auto}

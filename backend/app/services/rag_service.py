@@ -134,6 +134,8 @@ def ask(db: Session, payload: ChatAskIn):
 
     if payload.portfolio_id and conversation.portfolio_id != payload.portfolio_id:
         raise HTTPException(409, "请为另一份档案新建对话")
+    if payload.tool_mode is not None and (payload.materials or conversation.portfolio_id is not None):
+        raise HTTPException(422, "普通对话工具权限仅用于未选档案或材料的提问")
 
     message = Message(
         conversation_id=conversation.id, role="user", content=payload.question
@@ -155,6 +157,8 @@ def ask(db: Session, payload: ChatAskIn):
     elif any(any(isinstance(i, dict) and "chat_materials_v1" in i for i in m.citations or [])
              for m in conversation.messages if m.role == "user"):
         raise HTTPException(422, "请勾选本轮材料，或新建普通对话")
+    if not payload.materials and conversation.portfolio_id is None:
+        message.citations = [{"tool_mode": payload.tool_mode or "read"}]
     attempt_id = queue_first(db, conversation, message) if conversation.portfolio_id is not None or payload.materials else None
     db.add(message)
     db.commit()

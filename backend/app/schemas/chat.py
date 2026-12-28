@@ -7,6 +7,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
+ToolMode = Literal["chat", "read", "write"]
+
+
+def stored_tool_mode(message):
+    """历史未记录权限时保留空值，执行端采用只读默认值。"""
+    return next((item["tool_mode"] for item in message.citations or []
+                 if isinstance(item, dict) and item.get("tool_mode") in ("chat", "read", "write")), None)
+
+
 class ChatMaterial(BaseModel):
     truncated: bool = False
     id: UUID
@@ -71,6 +80,7 @@ class FolderVisit(BaseModel):
 class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
+    tool_mode: ToolMode | None = None
     folder: FolderVisit | None = None
     task: ReviewTask | None = None
     materials: list[ChatMaterial] | None = Field(default=None, min_length=1, max_length=4)
@@ -154,6 +164,7 @@ class MessageOut(BaseModel):
     task: ReviewTask | None = None
     materials: list[ChatMaterial] = Field(default_factory=list)
     tools: list[dict] = Field(default_factory=list)
+    tool_mode: ToolMode | None = None
     attempts: list[AttemptOut] = Field(default_factory=list)
     created_at: datetime
 

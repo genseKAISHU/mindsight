@@ -41,7 +41,7 @@ def test_create_card_retry_and_concurrent_runs_are_idempotent(client, db):
     from concurrent.futures import ThreadPoolExecutor
     from app.services import agent_service
 
-    turn = client.post("/api/chat", json={"question": "记下学习笔记"}).json()
+    turn = client.post("/api/chat", json={"question": "记下学习笔记", "tool_mode": "write"}).json()
     args = {"type": "note", "content": "并发请求中的笔记", "tag_names": []}
     def run():
         return agent_service._tool_create_card(args, conversation_id=turn["conversation_id"],
@@ -56,7 +56,7 @@ def test_create_card_retry_and_concurrent_runs_are_idempotent(client, db):
     with pytest.raises(ValueError, match="内容发生变化"):
         agent_service._tool_create_card({**args, "content": "另一条"}, conversation_id=turn["conversation_id"],
                                         question_id=turn["message_id"], action_index=0)
-    separate = client.post("/api/chat", json={"question": "记下学习笔记"}).json()
+    separate = client.post("/api/chat", json={"question": "记下学习笔记", "tool_mode": "write"}).json()
     other = agent_service._tool_create_card(args, conversation_id=separate["conversation_id"],
                                             question_id=separate["message_id"], action_index=0)
     assert other["card_id"] != results[0]["card_id"]
@@ -350,3 +350,63 @@ def test_late_archive_answer_cannot_overwrite_new_turn(client):
     assert _save_assistant_message(cid, "晚到", [], question_id=first["message_id"]) is None
     assert _save_assistant_message(cid, "有效", [], question_id=second["message_id"])
     assert _save_assistant_message(cid, "重复", [], question_id=second["message_id"]) is None
+
+
+def test_read_mode_rejects_unadvertised_write_and_replays_policy(client, db, monkeypatch):
+    from app.services import agent_service
+
+    class Writer:
+        supports_tool_roundtrip = True
+
+        def chat_raw(self, messages, tools):
+            assert {tool["function"]["name"] for tool in tools} == {"get_stats", "search_cards"}
+            return {"tool_calls": [{"function": {"name": "create_card", "arguments": {"content": "测试"}}}]}
+
+    monkeypatch.setattr(agent_service, "get_llm", lambda: Writer())
+    turn = client.post("/api/chat", json={"question": "写一份笔记"}).json()
+    cid, mid = turn["conversation_id"], turn["message_id"]
+    for _ in range(2):
+        frames = client.get(f"/api/chat/{cid}/stream?question_id={mid}&tool_mode=write").text
+        assert "本轮未授权" in frames
+    db.rollback()
+    question = client.get(f"/api/conversations/{cid}").json()["messages"][0]
+    assert question["tool_mode"] == "read" and question["tools"]
+    assert all("未授权" in tool["summary"] for tool in question["tools"])
+    assert agent_service.execute_tool("get_stats", {})["total_cards"] == 0
+    with pytest.raises(ValueError, match="未授权"):
+        agent_service._tool_create_card({"content": "测试"}, conversation_id=cid, question_id=mid)
+
+
+def test_chat_mode_skips_retrieval_and_tools_even_after_write(client, db, monkeypatch):
+    from app.services import agent_service
+
+    class Chat:
+        supports_tool_roundtrip = True
+
+        def chat(self, messages):
+            assert messages[-1]["content"] == "只聊这句"
+            yield "继续对话"
+
+    reads = []
+    monkeypatch.setattr(agent_service.rag_service, "retrieve", lambda q: reads.append(q))
+    monkeypatch.setattr(agent_service, "get_llm", lambda: Chat())
+    earlier = client.post("/api/chat", json={"tool_mode": "write", "question": "上一条"}).json()
+    cid = earlier["conversation_id"]
+    turn = client.post("/api/chat", json={"conversation_id": cid, "tool_mode": "chat", "question": "只聊这句"}).json()
+    assert '"state"' in client.get(f"/api/chat/{cid}/stream?question_id={earlier['message_id']}").text
+    frames = client.get(f"/api/chat/{cid}/stream?question_id={turn['message_id']}").text
+    assert '"done"' in frames and '"tool"' not in frames and not reads
+    db.rollback()
+    messages = client.get(f"/api/conversations/{cid}").json()["messages"]
+    assert [m["tool_mode"] for m in messages] == ["write", "chat", None]
+    assert not messages[-1]["citations"]
+
+
+def test_tool_mode_valid_only_for_ordinary_turn(client):
+    from uuid import uuid4
+
+    doc = client.post("/api/portfolios", json={"title": "隔离档案"}).json()
+    for extra in ({"portfolio_id": doc["id"]},
+                  {"materials": [{"id": str(uuid4()), "title": "附件", "content": "示例"}]}):
+        assert client.post("/api/chat", json={"question": "测试", "tool_mode": "write", **extra}).status_code == 422
+    assert client.post("/api/chat", json={"question": "测试", "tool_mode": "other"}).status_code == 422

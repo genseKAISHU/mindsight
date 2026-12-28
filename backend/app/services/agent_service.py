@@ -23,6 +23,7 @@ from app.database import SessionLocal
 from app.llm import get_llm
 from app.llm.base import LLMError
 from app.models import Card, Conversation, Message
+from app.schemas.chat import stored_tool_mode
 from app.services import rag_service
 from app.services.rag_service import _save_assistant_message, _sse_frame
 
@@ -115,6 +116,8 @@ def _tool_create_card(args: dict, *, conversation_id: int | None = None,
             question = db.get(Message, question_id)
             if question is None or question.conversation_id != conversation_id or question.role != "user":
                 raise ValueError("找不到对应的用户请求")
+            if stored_tool_mode(question) != "write":
+                raise ValueError("本轮未授权写速记")
             actions = list(question.citations or [])
             prior = next((item for item in actions if item.get("action_index") == action_index), None)
             if prior:
@@ -321,17 +324,27 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
         yield _sse_frame({"type": "error", "detail": "没有待回答的问题"})
         return
 
+    if question_id is not None and question_id != messages[-1].id:
+        yield _sse_frame({"type": "state", "detail": "会话已更新，请查看对应提问"})
+        return
+    mode = stored_tool_mode(messages[-1]) or "read"
+    allowed = {"chat": (), "read": ("search_cards", "get_stats"),
+               "write": ("search_cards", "get_stats", "create_card")}[mode]
     question = messages[-1].content
     history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
 
     # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)
     try:
-        hits = rag_service.retrieve(question)
+        hits = rag_service.retrieve(question) if mode != "chat" else []
     except Exception:  # noqa: BLE001
         hits = []
 
     # 阶段 3: 组装 agent prompt(注入笔记片段 + 会话摘要)
-    system = AGENT_SYSTEM
+    system = {
+        "chat": "用中文直接回答。你只有本次对话的上下文，本轮没有查询记录或执行工具的权限。",
+        "read": "用中文回答。本轮可以查询已有笔记和统计，不能写入速记。引用检索片段时标出[编号]。",
+        "write": AGENT_SYSTEM,
+    }[mode]
     if summary:
         system += f"\n\n此前对话摘要:\n{summary}"
     if hits:
@@ -345,7 +358,7 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
     llm = get_llm()
     supports_tools = getattr(llm, "supports_tool_roundtrip", False)
 
-    if not supports_tools:
+    if not supports_tools or not allowed:
         # 降级: M3 纯流式回答
         try:
             parts = []
@@ -367,7 +380,8 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
         answer = ""
         write_index = 0
         for _round in range(TOOL_MAX_ROUNDS):
-            message = llm.chat_raw(chat_messages, tools=TOOLS_SCHEMA)
+            tools = [tool for tool in TOOLS_SCHEMA if tool["function"]["name"] in allowed]
+            message = llm.chat_raw(chat_messages, tools=tools)
             tool_calls = message.get("tool_calls") or []
             if not tool_calls:
                 answer = (message.get("content") or "").strip()
@@ -397,7 +411,9 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
                 fn = call.get("function", {})
                 name = fn.get("name", "")
                 args = _parse_tool_args(fn.get("arguments"))
-                if name == "create_card":
+                if name not in allowed:
+                    result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS else "未知工具"}
+                elif name == "create_card":
                     try:
                         result = _tool_create_card(args, conversation_id=conversation_id,
                                                    question_id=messages[-1].id, action_index=write_index)

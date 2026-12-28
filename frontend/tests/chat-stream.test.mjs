@@ -47,3 +47,13 @@ test('缺少保存编号的完成帧被拒绝', async t => {
   const events = await observe(t, '{"type":"done"}\n\n')
   assert.deepEqual(events.map(e => e[0]), ['error'])
 })
+
+test('普通对话的流绑定原提问，重连不重新发送权限', async t => {
+  let url
+  t.mock.method(globalThis, 'fetch', async input => {
+    url = input
+    return new Response('{"type":"state"}\n\n')
+  })
+  await streamAnswer(9, { questionId: 12 })
+  assert.equal(url, '/api/chat/9/stream?question_id=12')
+})

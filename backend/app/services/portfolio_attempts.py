@@ -97,7 +97,8 @@ def task_for(message):
 def public_citations(message):
     if message.role != "user" or not message.citations:
         return message.citations
-    return [item for item in message.citations if not isinstance(item, dict) or (KEY not in item and "chat_materials_v1" not in item)] or None
+    return [item for item in message.citations if not isinstance(item, dict) or
+            not {KEY, "chat_materials_v1", "tool_mode"}.intersection(item)] or None
 
 
 def stop_restored_attempts(citations):
