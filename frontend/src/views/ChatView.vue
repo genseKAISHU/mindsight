@@ -198,6 +198,7 @@ const toolModes = {
   write: { label: '可写速记', detail: '可查询记录，并按要求新建速记；写入权限仅限这条提问。' },
 }
 const toolMode = ref('read')
+const calendarMcp = ref(false)
 const localModels = ref([])
 const localModel = ref('')
 const thinking = ref(null)
@@ -273,6 +274,7 @@ function abortStream() {
 }
 
 function newConversation() {
+  calendarMcp.value = false
   chooseModel('')
   toolMode.value = 'read'
   reviewMode.value = ''
@@ -294,6 +296,7 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
+  calendarMcp.value = false
   chooseModel('')
   toolMode.value = 'read'
   reviewMode.value = ''
@@ -438,8 +441,11 @@ async function send(text, resume = false) {
         scope = scan.materials
         folder = scan.folder
       }
-      const { data } = await askQuestion({ question, task, folder, local_model: modelChoice, tool_mode: mode, materials: scope.length ? scope : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      const { data } = await askQuestion({ question, task, folder, local_model: modelChoice, tool_mode: mode,
+        calendar_mcp: !!mode && mode !== 'chat' && calendarMcp.value, materials: scope.length ? scope : undefined,
+        conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
+      calendarMcp.value = false
       chooseModel('')
       if (toolMode.value === 'write') toolMode.value = 'read'
       directory.value = null
@@ -637,6 +643,7 @@ onMounted(async () => {
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
             <small v-if="m.tool_mode" class="attempt-meta">本轮权限 · {{ toolModes[m.tool_mode].label }}</small>
+            <small v-if="m.calendar_mcp" class="attempt-meta">已启用本机日历 MCP</small>
             <small v-if="m.local_model" class="attempt-meta">本轮选择 · {{ m.local_model.model }} · 思考{{ m.local_model.think == null ? '随模型默认' : (m.local_model.think ? '开启' : '关闭') }}</small>
             <RunTrace v-for="(run, ri) in m.runs" :key="run.id" :run="run" :number="ri + 1" />
             <small v-if="!m.runs?.length && messages[index + 1]?.role === 'assistant' && !streaming" class="attempt-meta">此条提问没有运行计量记录</small>
@@ -804,6 +811,11 @@ onMounted(async () => {
           <small aria-live="polite">{{ toolModes[toolMode].detail }}</small>
         </fieldset>
         <div class="material-toolbar">
+          <label v-if="ordinaryTurn" title="只读：根据指定日期返回星期、ISO 周和周年份">
+            <input type="checkbox" name="calendar-mcp" :checked="toolMode !== 'chat' && calendarMcp"
+                   :disabled="toolMode === 'chat' || sending || streaming" @change="calendarMcp = $event.target.checked">
+            本机日历 MCP · 查日期的星期和 ISO 周
+          </label>
           <label>任务 <select v-model="reviewMode" :disabled="!!directory || !!scanProgress"><option value="">自由问答</option><option v-for="(d,k) in skills" :key="k" :value="k">{{ d.title }}</option></select></label>
           <input type="file" multiple hidden ref="picker" @change="addFiles(Array.from($event.target.files)); $event.target.value=''">
           <input type="file" webkitdirectory multiple hidden ref="folderPicker" @change="pickFolder">

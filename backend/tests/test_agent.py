@@ -419,6 +419,29 @@ def test_tool_mode_valid_only_for_ordinary_turn(client):
     assert client.post("/api/chat", json={"question": "测试", "tool_mode": "other"}).status_code == 422
 
 
+def test_disabled_calendar_never_reaches_mcp(client, monkeypatch):
+    from app.services import agent_service
+
+    class Caller:
+        supports_tool_roundtrip = True
+
+        def chat_raw(self, messages, tools):
+            assert all(t["function"]["name"] != "calendar_lookup" for t in tools)
+            if messages[-1]["role"] == "tool":
+                return {"content": "本轮没有授权"}
+            return {"tool_calls": [{"function": {"name": "calendar_lookup",
+                                                  "arguments": {"iso_date": "2027-01-01"}}}]}
+
+    monkeypatch.setattr(agent_service, "get_llm", lambda: Caller())
+    monkeypatch.setattr(agent_service.calendar_mcp, "request", lambda *args: pytest.fail("未启用却访问了 MCP"))
+    turn = client.post("/api/chat", json={"question": "查询日期"}).json()
+    frames = client.get(f"/api/chat/{turn['conversation_id']}/stream?calendar_mcp=true").text
+    run = json.loads(frames.strip().splitlines()[-1])["run"]
+    step, = [s for s in run["steps"] if s["name"] == "calendar_lookup"]
+    assert step["status"] == "blocked" and "result" not in step
+    assert client.post("/api/chat", json={"question": "测试", "tool_mode": "chat", "calendar_mcp": True}).status_code == 422
+
+
 def test_ollama_trace_keeps_reported_zero_and_omits_missing_usage(client, db, monkeypatch):
     import httpx
     from app.llm.ollama_provider import OllamaProvider

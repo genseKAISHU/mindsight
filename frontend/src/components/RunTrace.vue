@@ -36,6 +36,8 @@ function total(key) {
             <template v-if="typeof s.thinking_output === 'boolean'"> · {{ s.thinking_output ? '回包含思考段' : '回包未见思考段' }}</template>
           </small>
           <small v-if="s.detail">{{ s.detail }}</small>
+          <small v-if="s.arguments">MCP 参数 <code>{{ JSON.stringify(s.arguments) }}</code></small>
+          <small v-if="s.result">MCP 返回 <code>{{ JSON.stringify(s.result) }}</code></small>
         </li>
       </ol>
     </div>

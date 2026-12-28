@@ -157,8 +157,10 @@ def ask(db: Session, payload: ChatAskIn):
     elif any(any(isinstance(i, dict) and "chat_materials_v1" in i for i in m.citations or [])
              for m in conversation.messages if m.role == "user"):
         raise HTTPException(422, "请勾选本轮材料，或新建普通对话")
+    if payload.calendar_mcp and (payload.materials or conversation.portfolio_id or payload.tool_mode == "chat"):
+        raise HTTPException(422, "日历 MCP 需要普通对话的工具权限")
     if not payload.materials and conversation.portfolio_id is None:
-        message.citations = [{"tool_mode": payload.tool_mode or "read"}]
+        message.citations = [{"tool_mode": payload.tool_mode or "read", "calendar_mcp": payload.calendar_mcp}]
     if choice := payload.local_model:
         needs_tools = not payload.materials and (conversation.portfolio_id is not None or payload.tool_mode != "chat")
         try:

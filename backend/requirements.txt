@@ -8,3 +8,4 @@ httpx==0.28.1
 pytest==9.1.1
 PyMuPDF==2.0
 chromadb==1.5.9
+mcp==1.30.0

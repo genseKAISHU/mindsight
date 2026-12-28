@@ -27,6 +27,11 @@ def stored_tool_mode(message):
                  if isinstance(item, dict) and item.get("tool_mode") in ("chat", "read", "write")), None)
 
 
+def calendar_enabled(message):
+    return any(isinstance(i, dict) and i.get("calendar_mcp") is True and i.get("tool_mode") in ("read", "write")
+               for i in message.citations or [])
+
+
 class ChatMaterial(BaseModel):
     truncated: bool = False
     id: UUID
@@ -92,6 +97,7 @@ class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
     tool_mode: ToolMode | None = None
+    calendar_mcp: bool = False
     local_model: LocalModelChoice | None = None
     folder: FolderVisit | None = None
     task: ReviewTask | None = None
@@ -178,6 +184,7 @@ class MessageOut(BaseModel):
     tools: list[dict] = Field(default_factory=list)
     runs: list[dict] = Field(default_factory=list)
     tool_mode: ToolMode | None = None
+    calendar_mcp: bool = False
     local_model: LocalModelChoice | None = None
     attempts: list[AttemptOut] = Field(default_factory=list)
     created_at: datetime

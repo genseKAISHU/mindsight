@@ -25,7 +25,8 @@ from app.llm.base import LLMError
 from app.llm.telemetry import measure
 from app.services.run_trace import traced
 from app.models import Card, Conversation, Message
-from app.schemas.chat import stored_model_choice, stored_tool_mode
+from app.schemas.chat import calendar_enabled, stored_model_choice, stored_tool_mode
+from app.services import calendar_mcp
 from app.services import rag_service
 from app.services.rag_service import _save_assistant_message, _sse_frame
 
@@ -376,6 +377,18 @@ def _ordinary_answer(conversation_id, messages, summary):
 
     # 阶段 4: 工具循环(provider 不支持则降级纯流式)
     supports_tools = getattr(llm, "supports_tool_roundtrip", False)
+    tools = [tool for tool in TOOLS_SCHEMA if tool["function"]["name"] in allowed]
+    if calendar_enabled(messages[-1]):
+        if not supports_tools:
+            yield _sse_frame({"type": "error", "detail": "所选模型不支持 MCP 工具调用"})
+            return
+        try:
+            tools.append(calendar_mcp.request())
+        except Exception:
+            yield _sse_frame({"type": "error", "detail": "本机日历 MCP 连接失败，请重试"})
+            return
+        allowed = (*allowed, calendar_mcp.NAME)
+        chat_messages[0]["content"] += " 查询日期的星期和 ISO 周时请实际调用 calendar_lookup。"
 
     if not supports_tools or not allowed:
         # 降级: M3 纯流式回答
@@ -399,7 +412,6 @@ def _ordinary_answer(conversation_id, messages, summary):
         answer = ""
         write_index = 0
         for _round in range(TOOL_MAX_ROUNDS):
-            tools = [tool for tool in TOOLS_SCHEMA if tool["function"]["name"] in allowed]
             message = llm.chat_raw(chat_messages, tools=tools)
             tool_calls = message.get("tool_calls") or []
             if not tool_calls:
@@ -432,7 +444,17 @@ def _ordinary_answer(conversation_id, messages, summary):
                 args = _parse_tool_args(fn.get("arguments"))
                 with measure("tool", name) as step:
                     if name not in allowed:
-                        result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS else "未知工具"}
+                        result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS or name == calendar_mcp.NAME else "未知工具"}
+                    elif name == calendar_mcp.NAME:
+                        if set(args) != {"iso_date"} or not isinstance(args["iso_date"], str) or len(args["iso_date"]) != 10:
+                            result = {"error": "需要一个 YYYY-MM-DD 格式的 iso_date 参数"}
+                        else:
+                            step["arguments"] = args
+                            try:
+                                result = calendar_mcp.request(args)
+                            except Exception:
+                                result = {"error": "本机日历 MCP 请求未完成，请重试"}
+                        step["result"] = result
                     elif name == "create_card":
                         try:
                             result = _tool_create_card(args, conversation_id=conversation_id,

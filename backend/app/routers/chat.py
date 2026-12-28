@@ -14,6 +14,7 @@ from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
     stored_tool_mode,
+    calendar_enabled,
     stored_model_choice,
     ChatMaterial,
     REVIEW_SKILLS,
@@ -120,6 +121,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
         messages=[
             MessageOut.model_validate(m).model_copy(update={
                 "tool_mode": stored_tool_mode(m) if m.role == "user" else None,
+                "calendar_mcp": m.role == "user" and calendar_enabled(m),
                 "local_model": stored_model_choice(m) if m.role == "user" else None,
                 "runs": runs_for(m) if m.role == "user" else [],
                 "task": ReviewTask.model_validate(task) if (task := portfolio_attempts.task_for(m)) else None,
