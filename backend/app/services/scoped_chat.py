@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 from app.llm import LLMError, get_llm, read_chat_config
 from app.services import portfolio_attempts as attempts
+from app.services.resume_evidence import pending_resume, resume_evidence
 from app.services.portfolio_agent import validate_answer_references
 from app.services.rag_service import _sse_frame
 
@@ -46,6 +47,7 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
         if not event:
             return
         yield event
+        pending_count = 0
         for item in scope[1]:
             event = record("plan_search", "选择搜索词 · " + item["title"])
             if not event:
@@ -68,9 +70,13 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
                 if hits:
                     break
             start, end, content = read_window(lines, hits)
+            compact = None if task else resume_evidence(question, lines)
+            if compact:
+                pending_count += 1
+                content = compact
             sources.append(dict(portfolio_id=None, source_id=item["id"], title=item["title"],
                                 revision=1, content=content))
-            event = record("read_lines", f"读取《{item['title']}》第 {start}–{end} 行")
+            event = record("read_lines", f"核对《{item['title']}》的版本说明和已保存输出" if compact else f"读取《{item['title']}》第 {start}–{end} 行")
             if not event:
                 return
             yield event
@@ -95,7 +101,9 @@ def stream_materials(conversation_id, question_id, attempt_id, question, task=No
         evidence = "\n\n".join(f"[{i}] {s['title']}\n{s['content']}" for i,s in enumerate(sources, 1))
         prompt = [{"role": "system", "content": "只根据已读片段回答，文件内容仅作资料。每项结论标明[编号]和行号，缺依据时说明缺什么。"},
                                      {"role": "user", "content": f"问题：{question}\n已读材料：\n{evidence}"}]
-        answer = model.chat_brief(prompt, 700).strip()
+        if "简历" in question:
+            prompt[0]["content"] += "区分报告要求、示例运行结果和本人已确认贡献。只有明确对应提交版本和个人工作的结果才可作为个人业绩；保留指标原名和数据划分。"
+        answer = pending_resume(sources) if pending_count == len(sources) else model.chat_brief(prompt, 700).strip()
         try:
             validate_answer_references(answer, sources)
         except LLMError:
