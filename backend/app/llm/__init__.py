@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import RLock
 
 from app import config
 from app.llm.base import LLMError, LLMProvider
+from app.llm.local_models import local_models
 from app.llm.mock_provider import MockProvider
 from app.llm.ollama_provider import OllamaProvider
 from app.llm.openai_compat import OpenAICompatProvider
@@ -33,10 +36,39 @@ class ChatConfig:
     model: str
     base_url: str = field(default="", repr=False)
     api_key: str = field(default="", repr=False)
+    selected: bool = False
+    think: bool | None = None
+
+
+_turn_model = ContextVar("turn_model", default=None)
+
+
+def choice_config(choice):
+    return ChatConfig("ollama", choice.model, config.OLLAMA_BASE_URL, selected=True, think=choice.think)
+
+
+@contextmanager
+def model_scope(cfg):
+    token = _turn_model.set(cfg)
+    try:
+        yield
+    finally:
+        _turn_model.reset(token)
+
+
+def background_call(fn):
+    """后台工作继承所选模型，但不继承前台计量。"""
+    cfg = _turn_model.get()
+    def run(*args):
+        with model_scope(cfg):
+            fn(*args)
+    return run
 
 
 def read_chat_config() -> ChatConfig:
     """采集同一次经历问答使用的模型配置，设置更新只影响后续尝试。"""
+    if chosen := _turn_model.get():
+        return chosen
     with chat_config_lock:
         name = config.get_llm_provider()
         if name == "ollama":
@@ -50,8 +82,15 @@ def get_llm(*, openai_probe: dict | None = None, chat_config: ChatConfig | None 
     """按 config.get_llm_provider() 惰性返回当前 provider 的单例。"""
     if openai_probe is not None:
         return OpenAICompatProvider(**openai_probe, timeout=15.0)
+    chat_config = chat_config or _turn_model.get()
     if chat_config is not None:
         if chat_config.provider == "ollama":
+            if chat_config.selected:
+                item = local_models(chat_config.model, think=chat_config.think, base_url=chat_config.base_url)
+                provider = OllamaProvider(base_url=chat_config.base_url, model=chat_config.model,
+                                          think=chat_config.think, selected=True)
+                provider.supports_tools = provider.supports_tool_roundtrip = item["tools"]
+                return provider
             return OllamaProvider(base_url=chat_config.base_url, model=chat_config.model)
         if chat_config.provider == "openai_compat":
             return OpenAICompatProvider(base_url=chat_config.base_url, model=chat_config.model,

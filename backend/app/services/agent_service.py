@@ -20,12 +20,12 @@ from collections.abc import Iterator
 from sqlalchemy import inspect, select
 
 from app.database import SessionLocal
-from app.llm import get_llm
+from app.llm import background_call, get_llm
 from app.llm.base import LLMError
 from app.llm.telemetry import measure
 from app.services.run_trace import traced
 from app.models import Card, Conversation, Message
-from app.schemas.chat import stored_tool_mode
+from app.schemas.chat import stored_model_choice, stored_tool_mode
 from app.services import rag_service
 from app.services.rag_service import _save_assistant_message, _sse_frame
 
@@ -148,7 +148,7 @@ def _tool_create_card(args: dict, *, conversation_id: int | None = None,
         # 心情卡走后台异步情绪标注(与 API 创建路径行为一致)
         if card.type == "mood" and not card.mood:
             threading.Thread(
-                target=card_service.auto_tag_card_async, args=(card.id,), daemon=True
+                target=background_call(card_service.auto_tag_card_async), args=(card.id,), daemon=True
             ).start()
         return {"card_id": card.id, "ok": True}
     finally:
@@ -269,7 +269,7 @@ def summarize_conversation(conversation_id: int) -> None:
 
 def _kick_summary_thread(conversation_id: int) -> None:
     threading.Thread(
-        target=summarize_conversation, args=(conversation_id,), daemon=True
+        target=background_call(summarize_conversation), args=(conversation_id,), daemon=True
     ).start()
 
 
@@ -310,7 +310,7 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
             return
         from app.services.scoped_chat import stream_materials
         stream = stream_materials(conversation_id, question_id, attempt_id, messages[-1].content, task_for(messages[-1]))
-        yield from traced(stream, conversation_id, question_id, attempt_id)
+        yield from traced(stream, conversation_id, question_id, attempt_id, choice=stored_model_choice(messages[-1]))
         return
     if conversation.portfolio_id is not None:
         from app.services.portfolio_agent import stream_portfolio_answer
@@ -321,7 +321,7 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
         history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
         stream = stream_portfolio_answer(conversation_id, conversation.portfolio_id, history,
                                         messages[-1].content, messages[-1].id, attempt_id)
-        yield from traced(stream, conversation_id, messages[-1].id, attempt_id)
+        yield from traced(stream, conversation_id, messages[-1].id, attempt_id, choice=stored_model_choice(messages[-1]))
         return
 
     if not messages or messages[-1].role != "user":
@@ -331,7 +331,8 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
     if question_id is not None and question_id != messages[-1].id:
         yield _sse_frame({"type": "state", "detail": "会话已更新，请查看对应提问"})
         return
-    yield from traced(_ordinary_answer(conversation_id, messages, summary), conversation_id, messages[-1].id)
+    yield from traced(_ordinary_answer(conversation_id, messages, summary), conversation_id, messages[-1].id,
+                      choice=stored_model_choice(messages[-1]))
 
 
 def _ordinary_answer(conversation_id, messages, summary):
@@ -342,6 +343,13 @@ def _ordinary_answer(conversation_id, messages, summary):
     history = [{"role": m.role, "content": m.content} for m in messages[:-1]]
 
     # 阶段 2: RAG 检索(可能失败,失败则空命中继续——工具仍可用)
+    try:
+        llm = get_llm()
+        if stored_model_choice(messages[-1]) and allowed and not llm.supports_tool_roundtrip:
+            raise LLMError("所选模型的工具能力已变化，请新建一条提问")
+    except LLMError as exc:
+        yield _sse_frame({"type": "error", "detail": str(exc)})
+        return
     try:
         hits = []
         if mode != "chat":
@@ -367,7 +375,6 @@ def _ordinary_answer(conversation_id, messages, summary):
     chat_messages.append({"role": "user", "content": question})
 
     # 阶段 4: 工具循环(provider 不支持则降级纯流式)
-    llm = get_llm()
     supports_tools = getattr(llm, "supports_tool_roundtrip", False)
 
     if not supports_tools or not allowed:

@@ -5,6 +5,7 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from app.database import SessionLocal
+from app.llm import choice_config, model_scope
 from app.llm.telemetry import active_steps, elapsed_ms
 from app.models import Conversation, Message
 
@@ -32,19 +33,21 @@ def _save(cid, mid, run):
         db.commit()
 
 
-def traced(stream, cid, mid, attempt_id=None):
+def traced(stream, cid, mid, attempt_id=None, *, choice=None):
     steps = []
     run = {"id": str(uuid4()), "attempt_id": str(attempt_id) if attempt_id else None,
            "status": "partial", "steps": steps}
     start = perf_counter_ns()
     finished = False
     observed = False
+    cfg = choice_config(choice) if choice else None
     try:
         while True:
             # SSE 每次推进可能在不同工作线程上运行。
             token = active_steps.set(steps)
             try:
-                line = next(stream, None)
+                with model_scope(cfg):
+                    line = next(stream, None)
             finally:
                 active_steps.reset(token)
             if line is None:

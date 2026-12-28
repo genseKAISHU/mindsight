@@ -31,6 +31,10 @@ function total(key) {
           <small v-if="s.kind === 'model' || s.kind === 'embedding'">
             输入 {{ s.input_tokens ?? '未返回' }} / 输出 {{ s.kind === 'embedding' ? '不适用' : (s.output_tokens ?? '未返回') }} token
           </small>
+          <small v-if="s.requested_model">
+            请求 {{ s.requested_model }} · 回报 {{ s.reported_model || '未返回' }} · 思考请求{{ s.think == null ? '随模型默认' : (s.think ? '开启' : '关闭') }}
+            <template v-if="typeof s.thinking_output === 'boolean'"> · {{ s.thinking_output ? '回包含思考段' : '回包未见思考段' }}</template>
+          </small>
           <small v-if="s.detail">{{ s.detail }}</small>
         </li>
       </ol>

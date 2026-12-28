@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import Conversation, Message
+from app.llm import LLMError, local_models
+from app.schemas.chat import LocalModelChoice
 
 router = APIRouter(prefix="/api/course-inventories")
 PathText = Annotated[str, Field(min_length=1, max_length=2048)]
@@ -17,6 +19,7 @@ class Experiment(BaseModel):
 
 
 class Inventory(BaseModel):
+    local_model: LocalModelChoice | None = None
     question: str = Field(min_length=1, max_length=2000)
     rows: list[Experiment] = Field(min_length=1, max_length=200)
     notebooks: list[PathText] = Field(max_length=2000)
@@ -37,12 +40,19 @@ class Result(BaseModel):
 
 @router.post("")
 def create(payload: Inventory, db: Session = Depends(get_db)):
+    policy = None
+    if choice := payload.local_model:
+        try:
+            local_models(choice.model, think=choice.think)
+        except LLMError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        policy = [{"local_model": choice.model_dump()}]
     conv = Conversation()
     db.add(conv)
     db.flush()
-    db.add(Message(conversation_id=conv.id, role="user", content=payload.question))
+    db.add(Message(conversation_id=conv.id, role="user", content=payload.question, citations=policy))
     db.flush()
-    doc = payload.model_dump(exclude={"question"})
+    doc = payload.model_dump(exclude={"question", "local_model"})
     msg = Message(conversation_id=conv.id, role="assistant", content="课程实验清单", citations=[{"course_inventory":doc}])
     db.add(msg)
     db.commit()

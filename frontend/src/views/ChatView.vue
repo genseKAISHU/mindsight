@@ -198,6 +198,27 @@ const toolModes = {
   write: { label: '可写速记', detail: '可查询记录，并按要求新建速记；写入权限仅限这条提问。' },
 }
 const toolMode = ref('read')
+const localModels = ref([])
+const localModel = ref('')
+const thinking = ref(null)
+const loadingModels = ref(false)
+const modelListError = ref('')
+const chosenModel = computed(() => localModels.value.find(m => m.model === localModel.value))
+const archiveNeedsTools = computed(() => (activeConv.value?.portfolio_id || (!activeId.value && archiveId.value)) && !hasScope.value && !reviewMode.value)
+function chooseModel(name) {
+  localModel.value = name
+  thinking.value = null
+  if (ordinaryTurn.value && chosenModel.value && !chosenModel.value.tools) toolMode.value = 'chat'
+}
+async function loadLocalModels() {
+  if (loadingModels.value) return
+  loadingModels.value = true
+  try {
+    localModels.value = (await http.get('/chat/local-models', { timeout: 30000 })).data
+    modelListError.value = ''
+  } catch (e) { modelListError.value = e.message }
+  finally { loadingModels.value = false }
+}
 const ordinaryTurn = computed(() => (activeId.value ? activeConv.value && !activeConv.value.portfolio_id : !archiveId.value)
   && !hasScope.value && !reviewMode.value && !directory.value && !scanProgress.value)
 const lastUser = computed(() => messages.value.at(-1)?.role === 'user' ? messages.value.at(-1) : null)
@@ -252,6 +273,7 @@ function abortStream() {
 }
 
 function newConversation() {
+  chooseModel('')
   toolMode.value = 'read'
   reviewMode.value = ''
   primaryId.value = ''
@@ -272,6 +294,7 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
+  chooseModel('')
   toolMode.value = 'read'
   reviewMode.value = ''
   primaryId.value = ''
@@ -358,6 +381,11 @@ async function send(text, resume = false) {
     return
   }
   if (!resume && directory.value && !directory.value.root.count) return
+  if (!resume && localModel.value && (!chosenModel.value || chosenModel.value.reason ||
+      (archiveNeedsTools.value && !chosenModel.value.tools))) {
+    ElMessage.warning('当前任务无法使用所选模型，请重新选择')
+    return
+  }
   if (!resume) input.value = ''
   const myAbort = new AbortController()
   const token = ++viewToken
@@ -366,6 +394,7 @@ async function send(text, resume = false) {
   sending.value = true
   errorMsg.value = ''
   const mode = ordinaryTurn.value ? toolMode.value : undefined
+  const modelChoice = localModel.value ? { model: localModel.value, think: thinking.value } : undefined
   if (!resume) messages.value.push({ id: -Date.now(), role: 'user', content: question, citations: null, tool_mode: mode })
   scrollToBottom()
   let convId = activeId.value
@@ -382,8 +411,9 @@ async function send(text, resume = false) {
         if (index?.rows.length) {
           const ctl = {signal:myAbort.signal}
           const rows = index.rows.map(r=>({number:r.number,title:r.title,reports:r.files.map(f=>f.webkitRelativePath)}))
-          const {data:session} = await http.post('/course-inventories', {question, rows, notebooks:index.notebooks.map(f=>f.webkitRelativePath)}, ctl)
+          const {data:session} = await http.post('/course-inventories', {question, rows, local_model: modelChoice, notebooks:index.notebooks.map(f=>f.webkitRelativePath)}, ctl)
           myAbort.signal.throwIfAborted()
+          chooseModel('')
           convId = session.conversation_id
           activeId.value = convId
           rememberConversation(convId)
@@ -394,7 +424,7 @@ async function send(text, resume = false) {
             myAbort.signal.throwIfAborted()
             folderTrace.value = ['正在核对实验 '+row.number+' · '+row.title]
             const evidence = await investigate(row,index.notebooks,question,
-              async payload => (await http.post('/chat-directory/choose',payload,{...ctl,timeout:90000})).data,myAbort.signal)
+              async payload => (await http.post('/chat-directory/choose',{...payload, local_model: modelChoice},{...ctl,timeout:90000})).data,myAbort.signal)
             myAbort.signal.throwIfAborted()
             await http.put('/course-inventories/'+convId+'/'+session.message_id+'/rows/'+i,evidence,ctl)
             await refreshHistory(convId, token)
@@ -402,14 +432,15 @@ async function send(text, resume = false) {
           return
         }
         const scan = await inspectDirectory(directory.value, question, myAbort.signal,
-          async payload => (await http.post('/chat-directory/choose', payload, {signal:myAbort.signal, timeout:90000})).data,
+          async payload => (await http.post('/chat-directory/choose', {...payload, local_model: modelChoice}, {signal:myAbort.signal, timeout:90000})).data,
           lines => { if (!myAbort.signal.aborted) folderTrace.value = lines })
         myAbort.signal.throwIfAborted()
         scope = scan.materials
         folder = scan.folder
       }
-      const { data } = await askQuestion({ question, task, folder, tool_mode: mode, materials: scope.length ? scope : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
+      const { data } = await askQuestion({ question, task, folder, local_model: modelChoice, tool_mode: mode, materials: scope.length ? scope : undefined, conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
+      chooseModel('')
       if (toolMode.value === 'write') toolMode.value = 'read'
       directory.value = null
       folderTrace.value = []
@@ -606,6 +637,7 @@ onMounted(async () => {
           <div v-if="m.role === 'user'" class="row user">
             <div class="bubble-user">{{ m.content }}</div>
             <small v-if="m.tool_mode" class="attempt-meta">本轮权限 · {{ toolModes[m.tool_mode].label }}</small>
+            <small v-if="m.local_model" class="attempt-meta">本轮选择 · {{ m.local_model.model }} · 思考{{ m.local_model.think == null ? '随模型默认' : (m.local_model.think ? '开启' : '关闭') }}</small>
             <RunTrace v-for="(run, ri) in m.runs" :key="run.id" :run="run" :number="ri + 1" />
             <small v-if="!m.runs?.length && messages[index + 1]?.role === 'assistant' && !streaming" class="attempt-meta">此条提问没有运行计量记录</small>
             <details v-if="m.folder" open><summary>{{ m.folder.name }} · 已读 {{ m.materials.length }} 份摘录</summary>
@@ -742,10 +774,31 @@ onMounted(async () => {
 
       <!-- 输入区 -->
       <footer class="chat-input-wrap" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer.files)">
+        <details class="model-picker" @toggle="e => { if (e.target.open && !localModels.length) loadLocalModels() }">
+          <summary>本轮模型 · {{ localModel || '沿用全局设置' }}</summary>
+          <fieldset :disabled="sending || streaming">
+            <legend>生成模型</legend>
+            <label><input type="radio" name="local-model" value="" :checked="!localModel" @change="chooseModel('')">沿用全局设置</label>
+            <label v-for="m in localModels" :key="m.model">
+              <input type="radio" name="local-model" :value="m.model" :checked="localModel === m.model"
+                     :disabled="!!m.reason || (archiveNeedsTools && !m.tools)" @change="chooseModel(m.model)">
+              {{ m.model }} <small>{{ m.reason || (!m.tools ? '无工具调用' : '') }}</small>
+            </label>
+            <button type="button" class="cite-toggle" :disabled="loadingModels" @click="loadLocalModels">{{ loadingModels ? '读取中…' : '刷新列表' }}</button>
+            <span v-if="modelListError" role="status">{{ modelListError }}</span>
+          </fieldset>
+          <fieldset v-if="chosenModel" :disabled="sending || streaming">
+            <legend>本轮思考</legend>
+            <label v-for="opt in [{v:null,label:'模型默认'},{v:true,label:'开启'},{v:false,label:'关闭'}]" :key="opt.label">
+              <input type="radio" name="local-think" v-model="thinking" :value="opt.v" :disabled="opt.v !== null && !chosenModel.think_values?.includes(opt.v)"> {{ opt.label }}
+            </label>
+            <small>{{ chosenModel.think_hint }}</small>
+          </fieldset>
+        </details>
         <fieldset v-if="ordinaryTurn" class="turn-permissions" :disabled="sending || streaming">
           <legend>本轮权限</legend>
           <label v-for="(option, key) in toolModes" :key="key">
-            <input type="radio" name="turn-permission" :value="key" v-model="toolMode" />
+            <input type="radio" name="turn-permission" :value="key" v-model="toolMode" :disabled="key !== 'chat' && chosenModel && !chosenModel.tools" />
             <span>{{ option.label }}</span>
           </label>
           <small aria-live="polite">{{ toolModes[toolMode].detail }}</small>
@@ -805,6 +858,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.model-picker { color: var(--ink-2); margin-bottom: .4rem; font-size: .82rem; }
+.model-picker summary { width: fit-content; cursor: pointer; color: var(--primary); }
+.model-picker fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; border: 0; margin: .45rem 0; padding: 0; }
+.model-picker legend { margin-bottom: .25rem; }
+.model-picker input { accent-color: var(--primary); }
 .turn-permissions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; border: 0; padding: 0; margin: 0 0 .5rem; }
 .turn-permissions legend { font-size: .75rem; color: var(--ink-2); margin-bottom: .25rem; }
 .turn-permissions label { position: relative; cursor: pointer; }

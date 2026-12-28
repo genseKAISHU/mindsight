@@ -7,10 +7,12 @@ from urllib.parse import urlparse
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.llm import LLMError, get_llm, read_chat_config
+from app.llm import LLMError, choice_config, get_llm, read_chat_config
+from app.schemas.chat import LocalModelChoice
 
 
 class DirectoryPage(BaseModel):
+    local_model: LocalModelChoice | None = None
     question: str = Field(min_length=1, max_length=2000)
     branch: str = Field(max_length=2048)
     names: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = Field(min_length=1, max_length=24)
@@ -21,10 +23,13 @@ def clipped(text, size):
 
 
 def choose(page):
-    cfg = read_chat_config()
+    cfg = choice_config(page.local_model) if page.local_model else read_chat_config()
     if cfg.provider != "mock" and (cfg.provider != "ollama" or urlparse(cfg.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}):
         raise HTTPException(409, "目录选材需要本机模型，请先检查设置")
-    model = get_llm(chat_config=cfg)
+    try:
+        model = get_llm(chat_config=cfg)
+    except LLMError as exc:
+        raise HTTPException(422, str(exc)) from exc
     candidates = {}
     for i, name in enumerate(page.names, 1):
         proposed = {**candidates, i: name}

@@ -8,11 +8,13 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.llm import LLMError, local_models
 from app.models import Conversation, Message
 from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
     stored_tool_mode,
+    stored_model_choice,
     ChatMaterial,
     REVIEW_SKILLS,
     ReviewTask,
@@ -60,6 +62,14 @@ def choose_directory(page: DirectoryPage):
 @router.get("/chat-skills")
 def list_skills():
     return REVIEW_SKILLS
+
+
+@router.get("/chat/local-models")
+def list_local_models():
+    try:
+        return local_models()
+    except LLMError as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("/chat", response_model=ChatAskOut, response_model_exclude_none=True, status_code=201)
@@ -110,6 +120,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
         messages=[
             MessageOut.model_validate(m).model_copy(update={
                 "tool_mode": stored_tool_mode(m) if m.role == "user" else None,
+                "local_model": stored_model_choice(m) if m.role == "user" else None,
                 "runs": runs_for(m) if m.role == "user" else [],
                 "task": ReviewTask.model_validate(task) if (task := portfolio_attempts.task_for(m)) else None,
                 "folder": next((FolderVisit.model_validate(i["folder"]) for i in m.citations or [] if isinstance(i, dict) and i.get("folder") and "chat_materials_v1" in i), None),

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import SessionLocal
-from app.llm import get_llm
+from app.llm import get_llm, local_models
 from app.llm.base import LLMError
 from app.models import Card, Conversation, Message
 from app.schemas.chat import ChatAskIn
@@ -159,6 +159,13 @@ def ask(db: Session, payload: ChatAskIn):
         raise HTTPException(422, "请勾选本轮材料，或新建普通对话")
     if not payload.materials and conversation.portfolio_id is None:
         message.citations = [{"tool_mode": payload.tool_mode or "read"}]
+    if choice := payload.local_model:
+        needs_tools = not payload.materials and (conversation.portfolio_id is not None or payload.tool_mode != "chat")
+        try:
+            local_models(choice.model, think=choice.think, needs_tools=needs_tools)
+        except LLMError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        message.citations = [*(message.citations or []), {"local_model": choice.model_dump()}]
     attempt_id = queue_first(db, conversation, message) if conversation.portfolio_id is not None or payload.materials else None
     db.add(message)
     db.commit()

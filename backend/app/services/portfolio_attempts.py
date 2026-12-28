@@ -10,10 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.llm import ChatConfig, read_chat_config
+from app.llm import ChatConfig, choice_config, read_chat_config
 from app.models import Conversation, Message
 from app.models.portfolio import Portfolio
-from app.schemas.chat import AttemptContext, AttemptOut, AttemptSource, RetryConfirmation, RetryIn, RetryOut
+from app.schemas.chat import AttemptContext, AttemptOut, AttemptSource, RetryConfirmation, RetryIn, RetryOut, stored_model_choice
 
 KEY = "portfolio_attempt_v1"
 ACTIVE = {"pending", "running"}
@@ -98,7 +98,7 @@ def public_citations(message):
     if message.role != "user" or not message.citations:
         return message.citations
     return [item for item in message.citations if not isinstance(item, dict) or
-            not {KEY, "chat_materials_v1", "tool_mode", "run_trace_v1"}.intersection(item)] or None
+            not {KEY, "chat_materials_v1", "tool_mode", "run_trace_v1", "local_model"}.intersection(item)] or None
 
 
 def stop_restored_attempts(citations):
@@ -127,6 +127,11 @@ def _pending(context, number):
                       stage="queued", created_at=_now())
 
 
+def _message_context(doc, message):
+    choice = stored_model_choice(message)
+    return _context(doc, choice_config(choice) if choice else read_chat_config())
+
+
 def queue_first(db: Session, conversation: Conversation, message: Message):
     """提问与首轮排队一起提交；调用方已持有会话锁。"""
     scoped = materials_for(message) is not None
@@ -139,7 +144,7 @@ def queue_first(db: Session, conversation: Conversation, message: Message):
         if records and records[-1].status in ACTIVE:
             _interrupt(records[-1], "会话已提交下一条提问")
             previous.citations = _stored(previous.citations, records)
-    attempt = _pending(_context(doc, read_chat_config()), 1)
+    attempt = _pending(_message_context(doc, message), 1)
     message.citations = _stored(message.citations, [attempt])
     return attempt.id
 
@@ -166,7 +171,7 @@ def retry(db: Session, conversation_id: int, question_id: int, payload: RetryIn)
     doc = db.get(Portfolio, conversation.portfolio_id) if conversation.portfolio_id and not scoped else None
     if not doc and not scoped:
         raise HTTPException(404, "经历档案不存在")
-    current = _context(doc, read_chat_config())
+    current = _message_context(doc, message)
     expected = payload.confirmed_context or (previous.context if previous else None)
     if expected is not None and current != expected:
         return RetryOut(confirmation=RetryConfirmation(previous=expected, current=current))
