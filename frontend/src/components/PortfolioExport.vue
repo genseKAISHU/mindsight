@@ -40,7 +40,8 @@ async function render(download = false) {
     const url = URL.createObjectURL(new Blob([before], { type: 'text/markdown;charset=utf-8' }))
     const link = document.createElement('a')
     link.href = url
-    link.download = `心知-经历-${props.doc.id}-v${revision}.md`
+    const simulation = candidateIndices.value.some(i=>props.doc.candidates[i]?.answer_origin?.simulation)
+    link.download = `心知-${simulation ? "模拟验收-简历草稿-" : "经历-"}${props.doc.id}-v${revision}.md`
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     notice.value = '已交给浏览器下载。'
@@ -66,7 +67,7 @@ async function render(download = false) {
       </label>
       <label v-for="(candidate, index) in doc.candidates" :key="index">
         <input v-model="candidateIndices" type="checkbox" :value="index">
-        草稿 {{ index + 1 }} · {{ candidate.purpose === 'resume' ? '简历表述' : '经验归纳' }}（含依据）
+        {{ candidate.answer_origin?.simulation ? "模拟验收 · " : "" }}草稿 {{ index + 1 }} · {{ candidate.purpose === 'resume' ? '简历表述' : '经验归纳' }}（含依据）
       </label>
       <label v-if="doc.draft"><input v-model="draft" type="checkbox">手写草稿</label>
       <label><input v-model="paths" type="checkbox">在导出中显示登记路径</label>

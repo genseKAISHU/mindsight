@@ -13,7 +13,7 @@ from app.migrations import (
     ensure_conversation_summary,
     ensure_fulltext_index,
 )
-from app.routers import course_inventory, course_review
+from app.routers import answer_drafts, course_inventory, course_review
 from app.routers import (
     backup,
     cards,
@@ -54,6 +54,7 @@ app.include_router(cards.router)
 app.include_router(tags.router)
 app.include_router(search.router)
 app.include_router(chat.router)
+app.include_router(answer_drafts.router)
 app.include_router(course_inventory.router)
 app.include_router(course_review.router)
 app.include_router(stats.router)

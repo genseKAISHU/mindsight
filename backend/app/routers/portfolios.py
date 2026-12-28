@@ -37,6 +37,7 @@ class SourceSnapshot(BaseModel):
 
 
 class Candidate(SourceSnapshot):
+    answer_origin: dict | None = None
     text: str = Field(max_length=30000)
     purpose: Literal["resume", "review"]
     additional_sources: list[SourceSnapshot] = Field(default_factory=list, max_length=3)
@@ -116,6 +117,8 @@ def list_documents(db: Session = Depends(get_db)):
 
 @router.post("", status_code=201)
 def create(payload: Document, db: Session = Depends(get_db)):
+    if any(c.answer_origin for c in payload.candidates):
+        raise HTTPException(422, "回答草稿只能保存在来源档案")
     doc = Portfolio(**payload.model_dump(mode="json"))
     db.add(doc)
     db.commit()
@@ -147,6 +150,11 @@ def save(portfolio_id: int, payload: Save, db: Session = Depends(get_db)):
     doc = find(db, portfolio_id)
     if doc.revision != payload.revision:
         raise HTTPException(409, "档案已有新版本，请保留本地修改再重新打开")
+    if "candidates" in values:
+        def origins(items):
+            return [{k:v for k,v in c.items() if k != "text"} for c in items if c.get("answer_origin")]
+        if origins(values["candidates"]) != origins(doc.candidates or []):
+            raise HTTPException(409, "回答草稿的来源与模拟标记必须保留")
     previous = {entry["id"]: entry for entry in doc.entries}
     for entry in values["entries"]:
         old = previous.get(entry["id"], {})

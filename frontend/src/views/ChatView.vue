@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
+import AnswerDraft from '../components/AnswerDraft.vue'
 import CourseInventory from '../components/CourseInventory.vue'
 import { inventoryIndex, investigate } from '../utils/courseInventory'
 import ReviewDraft from '../components/ReviewDraft.vue'
@@ -613,6 +614,7 @@ onMounted(async () => {
             </div>
             <div class="bubble-ai md-body" v-html="renderMarkdown(m.content)"></div>
             <!-- 引用角标条 -->
+            <AnswerDraft v-if="activeConv?.portfolio_id && m.content.includes('可用于简历的表述（按本人确认范围）：')" :cid="activeId" :mid="m.id" />
             <CourseInventory v-if="m.citations?.[0]?.course_inventory" :doc="m.citations[0].course_inventory" :conversation-id="activeId" :message-id="m.id" />
             <div v-else-if="m.citations && m.citations.length" class="cite-bar">
               <button class="cite-toggle" @click="toggleCite(m.id)">

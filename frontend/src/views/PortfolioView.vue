@@ -264,6 +264,7 @@ function inventoryConversation(entry) {
           <div class="actions"><button v-for="(name,key) in {resume:'整理简历表述',review:'归纳可复用经验'}" :key="key" type="button" :disabled="!sourceIds.length" @click="$event.target.form.reportValidity() && run(() => generate(key))">{{ name }}</button></div>
           </template>
           <article v-for="(candidate,i) in doc.candidates" :key="i">
+            <details v-if="candidate.answer_origin"><summary>{{candidate.answer_origin.simulation ? '模拟验收 · ' : ''}}查看回答原句</summary><blockquote>{{candidate.answer_origin.original}}</blockquote></details>
             <label>{{ candidate.purpose === 'resume' ? '简历表述' : '经验归纳' }} {{ i + 1 }}
               <textarea v-model="candidate.text" rows="4" maxlength="30000"></textarea>
             </label>

@@ -57,6 +57,16 @@ def render(doc, options):
     for index in sorted(set(options.candidate_indices)):
         candidate = candidates[index]
         purpose = "简历表述" if candidate["purpose"] == "resume" else "经验归纳"
+        origin = candidate.get("answer_origin")
+        if origin:
+            lines.extend(["### 模拟验收 · 简历草稿" if origin["simulation"] else "### 简历草稿",
+                          "人工改写", _literal(candidate["text"]), "依据（回答时的快照）"])
+            for proof in origin["evidence"]:
+                value = proof["value"]
+                if not options.paths and proof["label"] == "提交版本":
+                    value = value.replace("本人核对版本：","").replace(chr(92),"/").rsplit("/",1)[-1]
+                lines.append(_literal(f"{proof['label']} · 第 {proof['line']} 行：{value}"))
+            continue
         lines.extend([f"### 草稿 {index + 1} · {purpose}", _literal(candidate["text"])])
         for number, source in enumerate([candidate, *candidate.get("additional_sources", [])], 1):
             entry = entries.get(source["source_id"])
