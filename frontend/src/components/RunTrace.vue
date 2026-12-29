@@ -37,7 +37,16 @@ function total(key) {
           </small>
           <small v-if="s.detail">{{ s.detail }}</small>
           <small v-if="s.arguments">MCP 参数 <code>{{ JSON.stringify(s.arguments) }}</code></small>
-          <small v-if="s.result">MCP 返回{{ s.truncated ? '（已截断）' : '' }} <code>{{ JSON.stringify(s.result) }}</code></small>
+          <div v-if="s.evidence_rows?.length" class="snapshot">
+            <div v-for="r in s.evidence_rows" :key="r.key" tabindex="-1"
+                 :id="s.evidence_id ? run.id + '-' + s.evidence_id + '-' + r.key : undefined">
+              <small>{{ r.label }}</small><code>{{ r.text || '（空行）' }}</code>
+            </div>
+          </div>
+          <small v-if="s.result?.skipped">跳过 {{ s.result.skipped }} 个文件</small>
+          <details v-if="s.result"><summary>工具原始返回{{ s.truncated ? '（已截断）' : '' }}</summary>
+            <code>{{ JSON.stringify(s.result) }}</code></details>
+
         </li>
       </ol>
     </div>
@@ -52,5 +61,9 @@ p, ol { margin: .35rem 0; }
 ol { padding-inline-start: 1.3rem; }
 li { padding: .25rem 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 b { color: var(--primary); }
+.snapshot { margin: .45rem 0; }
+.snapshot > div { padding: .3rem .5rem; border-inline-start: 2px solid var(--line); }
+.snapshot > div:focus { outline: 2px solid var(--primary); }
+.snapshot code { white-space: pre-wrap; }
 small { display: block; font-size: inherit; }
 </style>

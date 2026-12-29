@@ -26,7 +26,8 @@ from app.llm.telemetry import measure
 from app.services.run_trace import traced
 from app.models import Card, Conversation, Message
 from app.schemas.chat import stored_grants, calendar_enabled, stored_model_choice, stored_tool_mode
-from app.services import calendar_mcp, stdio_registry
+from uuid import uuid4
+from app.services import calendar_mcp, stdio_registry, tool_evidence
 from app.services import rag_service
 from app.services.rag_service import _save_assistant_message, _sse_frame
 
@@ -407,6 +408,10 @@ def _ordinary_answer(conversation_id, messages, summary):
         allowed = (*allowed, calendar_mcp.NAME)
         chat_messages[0]["content"] += " 查询日期的星期和 ISO 周时请实际调用 calendar_lookup。"
 
+    evidence_calls = {}
+    uses_mcp = bool(grants or calendar_enabled(messages[-1]))
+    if uses_mcp:
+        chat_messages[0]["content"] += " 根据工具结果回答时，在相关句子后原样复制返回中对应的出处标记（含原文）。只写与结论相关的标记；位置命中不能证明源码内容。"
     if not supports_tools or not allowed:
         # 降级: M3 纯流式回答
         try:
@@ -502,11 +507,20 @@ def _ordinary_answer(conversation_id, messages, summary):
                     if "error" in result:
                         step["status"] = "failed" if name in allowed else "blocked"
                     step["detail"] = summary_text
+                    if "result" in step and "error" not in result:
+                        eid = "E" + uuid4().hex[:12]
+                        step["evidence_id"] = eid
+                        evidence_calls[eid] = step
                 if name != "create_card" or "error" in result:
                     _record_tool_event(conversation_id, messages[-1].id, {"name": name, "summary": summary_text})
                 yield _sse_frame({"type": "tool", "name": name, "summary": summary_text, "measured": True})
                 tool_result = {"role": "tool", "tool_name": name, "name": name,
                                "content": json.dumps(result, ensure_ascii=False) if name in grants else json.dumps(result, ensure_ascii=False)[:1200]}
+                if step.get("evidence_id"):
+                    options = tool_evidence.reference_options(step)
+                    tool_result["content"] = json.dumps(result, ensure_ascii=False) + (
+                        "\n引用时复制箭头右侧的整段【…】，请保留调用编号和原文：\n" + "\n".join(options)
+                        if options else "\n此返回没有可逐项引用的文本。")
                 if call.get("id"):
                     tool_result["tool_call_id"] = call["id"]
                 chat_messages.append(tool_result)
@@ -528,4 +542,7 @@ def _ordinary_answer(conversation_id, messages, summary):
     for i in range(0, len(answer), 24):
         yield _sse_frame({"type": "delta", "text": answer[i : i + 24]})
     _kick_summary_thread(conversation_id)
-    yield _sse_frame({"type": "done", "citations": hits, "message_id": message_id})
+    done = {"type": "done", "citations": hits, "message_id": message_id}
+    if uses_mcp:
+        done["tool_references"] = tool_evidence.check_answer(answer, evidence_calls)
+    yield _sse_frame(done)

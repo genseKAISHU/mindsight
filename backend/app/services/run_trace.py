@@ -7,13 +7,14 @@ from uuid import uuid4
 from app.database import SessionLocal
 from app.llm import choice_config, model_scope
 from app.llm.telemetry import active_steps, elapsed_ms
+from app.services.tool_evidence import public_run
 from app.models import Conversation, Message
 
 KEY = "run_trace_v1"
 
 
 def runs_for(message):
-    return [item[KEY] for item in message.citations or [] if isinstance(item, dict) and KEY in item]
+    return [public_run(item[KEY]) for item in message.citations or [] if isinstance(item, dict) and KEY in item]
 
 
 def _save(cid, mid, run):
@@ -67,8 +68,10 @@ def traced(stream, cid, mid, attempt_id=None, *, choice=None):
                 finished = kind != "tool"
                 run["status"] = {"done": "ok", "error": "failed", "state": "interrupted"}.get(kind, "partial")
                 run["duration_ms"] = elapsed_ms(start)
+                if kind == "done" and "tool_references" in frame:
+                    run.update(answer_id=frame["message_id"], references=frame.pop("tool_references"))
                 _save(cid, mid, run)
-                frame["run"] = run
+                frame["run"] = public_run(run)
                 line = json.dumps(frame, ensure_ascii=False) + "\n\n"
             yield line
     finally:

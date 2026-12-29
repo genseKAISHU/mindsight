@@ -11,6 +11,7 @@ import AnswerDraft from '../components/AnswerDraft.vue'
 import CourseInventory from '../components/CourseInventory.vue'
 import { inventoryIndex, investigate } from '../utils/courseInventory'
 import ReviewDraft from '../components/ReviewDraft.vue'
+import ToolAnswerSources from '../components/ToolAnswerSources.vue'
 import RunTrace from '../components/RunTrace.vue'
 import EmptyState from '../components/EmptyState.vue'
 import NoteCard from '../components/NoteCard.vue'
@@ -506,6 +507,8 @@ async function send(text, resume = false) {
         if (myAbort.signal.aborted) return
         // 用户可能已切到别的会话: 只在仍停留本会话时把回答落到界面
         if (activeId.value === convId) {
+          const turn = messages.value.find(m => m.id === questionId)
+          if (turn && frame.run) turn.runs = [...(turn.runs || []).filter(r => r.id !== frame.run.id), frame.run]
           messages.value.push({
             id: frame.message_id,
             role: 'assistant',
@@ -579,6 +582,15 @@ function toggleCite(id) {
   showCite.value[id] = !showCite.value[id]
 }
 
+function answerRun(index, mid) {
+  return messages.value[index - 1]?.runs?.find(r => r.answer_id === mid)
+}
+function answerText(message, index) {
+  let text = message.content
+  for (const [i, ref] of (answerRun(index, message.id)?.references || []).entries())
+    text = text.replace(ref.marker, () => '〔出处 ' + (i + 1) + '〕')
+  return text
+}
 function attemptSeconds(attempt) {
   if (!attempt.started_at || !attempt.finished_at) return ''
   return `${Math.max(0, (Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) / 1000).toFixed(1)} 秒`
@@ -689,7 +701,8 @@ onMounted(async () => {
                 <i class="tool-gear">⚙</i>{{ t.summary }}
               </span>
             </div>
-            <div class="bubble-ai md-body" v-html="renderMarkdown(m.content)"></div>
+            <div class="bubble-ai md-body" v-html="renderMarkdown(answerText(m, index))"></div>
+            <ToolAnswerSources v-if="answerRun(index, m.id)" :run="answerRun(index, m.id)" />
             <!-- 引用角标条 -->
             <AnswerDraft v-if="activeConv?.portfolio_id && m.content.includes('可用于简历的表述（按本人确认范围）：')" :cid="activeId" :mid="m.id" />
             <CourseInventory v-if="m.citations?.[0]?.course_inventory" :doc="m.citations[0].course_inventory" :conversation-id="activeId" :message-id="m.id" />
