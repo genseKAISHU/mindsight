@@ -93,11 +93,23 @@ class FolderVisit(BaseModel):
     trace: list[Annotated[str, Field(max_length=2500)]] = Field(max_length=52)
 
 
+class StdioChoice(BaseModel):
+    server: str
+    version: str
+    tool: str
+    signature: str
+
+
+def stored_grants(message):
+    return next((i["stdio_grants"] for i in message.citations or [] if isinstance(i, dict) and "stdio_grants" in i), [])
+
+
 class ChatAskIn(BaseModel):
     """发起提问请求体：question 必填；conversation_id 为空则新建会话。"""
 
     tool_mode: ToolMode | None = None
     calendar_mcp: bool = False
+    stdio_tools: list[StdioChoice] = Field(default_factory=list, max_length=12)
     local_model: LocalModelChoice | None = None
     folder: FolderVisit | None = None
     task: ReviewTask | None = None
@@ -185,6 +197,7 @@ class MessageOut(BaseModel):
     runs: list[dict] = Field(default_factory=list)
     tool_mode: ToolMode | None = None
     calendar_mcp: bool = False
+    stdio_grants: list[dict] = Field(default_factory=list)
     local_model: LocalModelChoice | None = None
     attempts: list[AttemptOut] = Field(default_factory=list)
     created_at: datetime

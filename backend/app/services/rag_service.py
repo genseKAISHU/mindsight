@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import SessionLocal
-from app.llm import get_llm, local_models
+from app.llm import get_llm, local_models, read_chat_config
+from app.schemas.chat import LocalModelChoice
+from app.services import stdio_registry
 from app.llm.base import LLMError
 from app.models import Card, Conversation, Message
 from app.schemas.chat import ChatAskIn
@@ -161,7 +163,21 @@ def ask(db: Session, payload: ChatAskIn):
         raise HTTPException(422, "日历 MCP 需要普通对话的工具权限")
     if not payload.materials and conversation.portfolio_id is None:
         message.citations = [{"tool_mode": payload.tool_mode or "read", "calendar_mcp": payload.calendar_mcp}]
-    if choice := payload.local_model:
+    choice = payload.local_model
+    if payload.stdio_tools:
+        if payload.materials or conversation.portfolio_id or payload.tool_mode == "chat":
+            raise HTTPException(422, "自定义 MCP 需要普通对话工具权限")
+        if choice is None:
+            cfg = read_chat_config()
+            if cfg.provider != "ollama":
+                raise HTTPException(422, "请为本轮选择本机模型")
+            choice = LocalModelChoice(model=cfg.model if ":" in cfg.model else cfg.model + ":latest")
+        try:
+            grants = stdio_registry.grants_for(payload.stdio_tools)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        message.citations = [*(message.citations or []), {"stdio_grants": grants}]
+    if choice:
         needs_tools = not payload.materials and (conversation.portfolio_id is not None or payload.tool_mode != "chat")
         try:
             local_models(choice.model, think=choice.think, needs_tools=needs_tools)

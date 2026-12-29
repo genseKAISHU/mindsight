@@ -25,8 +25,8 @@ from app.llm.base import LLMError
 from app.llm.telemetry import measure
 from app.services.run_trace import traced
 from app.models import Card, Conversation, Message
-from app.schemas.chat import calendar_enabled, stored_model_choice, stored_tool_mode
-from app.services import calendar_mcp
+from app.schemas.chat import stored_grants, calendar_enabled, stored_model_choice, stored_tool_mode
+from app.services import calendar_mcp, stdio_registry
 from app.services import rag_service
 from app.services.rag_service import _save_assistant_message, _sse_frame
 
@@ -276,7 +276,7 @@ def _kick_summary_thread(conversation_id: int) -> None:
 
 # ---------- Agent 主循环 ----------
 
-def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=None) -> Iterator[str]:
+def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=None, local_stdio=False) -> Iterator[str]:
     """带工具的流式回答: RAG 检索 → 工具循环 → 逐段 delta → 摘要记忆。
 
     帧格式在 M3 基础上新增:
@@ -332,6 +332,9 @@ def stream_agent_answer(conversation_id: int, *, question_id=None, attempt_id=No
     if question_id is not None and question_id != messages[-1].id:
         yield _sse_frame({"type": "state", "detail": "会话已更新，请查看对应提问"})
         return
+    if stored_grants(messages[-1]) and not local_stdio:
+        yield _sse_frame({"type": "error", "detail": "请在本机页面运行所选 MCP 工具"})
+        return
     yield from traced(_ordinary_answer(conversation_id, messages, summary), conversation_id, messages[-1].id,
                       choice=stored_model_choice(messages[-1]))
 
@@ -378,6 +381,20 @@ def _ordinary_answer(conversation_id, messages, summary):
     # 阶段 4: 工具循环(provider 不支持则降级纯流式)
     supports_tools = getattr(llm, "supports_tool_roundtrip", False)
     tools = [tool for tool in TOOLS_SCHEMA if tool["function"]["name"] in allowed]
+    grants = {stdio_registry.alias(g): g for g in stored_grants(messages[-1])}
+    for name, grant in grants.items():
+        try:
+            row = stdio_registry.current(grant["server"], grant["version"])
+            if grant["tool"] not in row["tools"] or not grant["tool"]["readonly"] or not supports_tools or mode == "chat":
+                raise ValueError("工具或模型能力已变化，请重新选择")
+        except ValueError as exc:
+            yield _sse_frame({"type": "error", "detail": str(exc)})
+            return
+        tools.append({"type": "function", "function": {"name": name, "description": grant["tool"]["description"],
+                                                       "parameters": grant["tool"]["schema"]}})
+    allowed = (*allowed, *grants)
+    if grants:
+        chat_messages[0]["content"] += " 课程材料请实际调用本轮勾选的 MCP 工具核实。搜索只提供位置，没有读到的正文不能引用。"
     if calendar_enabled(messages[-1]):
         if not supports_tools:
             yield _sse_frame({"type": "error", "detail": "所选模型不支持 MCP 工具调用"})
@@ -444,7 +461,23 @@ def _ordinary_answer(conversation_id, messages, summary):
                 args = _parse_tool_args(fn.get("arguments"))
                 with measure("tool", name) as step:
                     if name not in allowed:
-                        result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS or name == calendar_mcp.NAME else "未知工具"}
+                        if name.startswith("mcp_"):
+                            step["arguments"] = args
+                        result = {"error": "本轮未授权此工具" if name in _TOOL_IMPLS or name == calendar_mcp.NAME or name.startswith("mcp_") else "未知工具"}
+                    elif name in grants:
+                        grant = grants[name]
+                        step.update(service=grant["label"], tool=grant["tool"]["name"], arguments=args)
+                        try:
+                            value, clipped = stdio_registry.invoke(grant, args)
+                            result = value if isinstance(value, dict) else {"output": value}
+                            step["truncated"] = clipped or result.get("truncated") is True
+                        except stdio_registry.ToolChanged as exc:
+                            step["result"] = {"error": str(exc)}
+                            step["detail"] = str(exc)
+                            raise LLMError(str(exc)) from exc
+                        except ValueError as exc:
+                            result = {"error": str(exc)}
+                        step["result"] = result
                     elif name == calendar_mcp.NAME:
                         if set(args) != {"iso_date"} or not isinstance(args["iso_date"], str) or len(args["iso_date"]) != 10:
                             result = {"error": "需要一个 YYYY-MM-DD 格式的 iso_date 参数"}
@@ -473,7 +506,7 @@ def _ordinary_answer(conversation_id, messages, summary):
                     _record_tool_event(conversation_id, messages[-1].id, {"name": name, "summary": summary_text})
                 yield _sse_frame({"type": "tool", "name": name, "summary": summary_text, "measured": True})
                 tool_result = {"role": "tool", "tool_name": name, "name": name,
-                               "content": json.dumps(result, ensure_ascii=False)[:1200]}
+                               "content": json.dumps(result, ensure_ascii=False) if name in grants else json.dumps(result, ensure_ascii=False)[:1200]}
                 if call.get("id"):
                     tool_result["tool_call_id"] = call["id"]
                 chat_messages.append(tool_result)

@@ -2,7 +2,8 @@
 
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from app.routers.stdio import require_local, authorized
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from app.models.portfolio import Portfolio
 from app.schemas.chat import (
     ChatAskIn,
     stored_tool_mode,
+    stored_grants,
     calendar_enabled,
     stored_model_choice,
     ChatMaterial,
@@ -74,19 +76,22 @@ def list_local_models():
 
 
 @router.post("/chat", response_model=ChatAskOut, response_model_exclude_none=True, status_code=201)
-def ask_question(payload: ChatAskIn, db: Session = Depends(get_db)):
+def ask_question(payload: ChatAskIn, request: Request, db: Session = Depends(get_db)):
     """发起提问：落库 user 消息，返回会话与消息 id，前端随后拉取流式回答。"""
+    if payload.stdio_tools:
+        require_local(request)
     conversation_id, message_id, attempt_id = rag_service.ask(db, payload)
     return ChatAskOut(conversation_id=conversation_id, message_id=message_id, attempt_id=attempt_id)
 
 
 @router.get("/chat/{conversation_id}/stream")
-def stream_answer(conversation_id: int, question_id: int | None = None, attempt_id: UUID | None = None,
+def stream_answer(conversation_id: int, request: Request, question_id: int | None = None, attempt_id: UUID | None = None,
                   db: Session = Depends(get_db)):
     """SSE 流式回答：M6 Agent 工具循环(带 tool 帧播报),降级为 M3 纯流式。"""
     _get_conversation(db, conversation_id)  # 会话不存在直接 404，不进流
     return StreamingResponse(
-        agent_service.stream_agent_answer(conversation_id, question_id=question_id, attempt_id=attempt_id),
+        agent_service.stream_agent_answer(conversation_id, question_id=question_id, attempt_id=attempt_id,
+                                          local_stdio=bool(authorized(request))),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -122,6 +127,7 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)):
             MessageOut.model_validate(m).model_copy(update={
                 "tool_mode": stored_tool_mode(m) if m.role == "user" else None,
                 "calendar_mcp": m.role == "user" and calendar_enabled(m),
+                "stdio_grants": stored_grants(m) if m.role == "user" else [],
                 "local_model": stored_model_choice(m) if m.role == "user" else None,
                 "runs": runs_for(m) if m.role == "user" else [],
                 "task": ReviewTask.model_validate(task) if (task := portfolio_attempts.task_for(m)) else None,

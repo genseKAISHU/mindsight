@@ -2,7 +2,7 @@ import http from './http'
 
 /** 发起提问: 返回 {conversation_id, message_id} */
 export function askQuestion(data) {
-  return http.post('/chat', data)
+  return http.post('/chat', data, { headers: { 'X-Mindsight-Local': 'stdio' } })
 }
 
 /** 会话列表 */
@@ -41,7 +41,7 @@ export async function streamAnswer(conversationId, { onDelta, onTool, onDone, on
     if (attemptId) params.set('attempt_id', attemptId)
     const suffix = params.size ? `?${params}` : ''
     const resp = await fetch(`/api/chat/${conversationId}/stream${suffix}`, {
-      headers: { Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream', 'X-Mindsight-Local': 'stdio' },
       signal
     })
     if (!resp.ok || !resp.body) {

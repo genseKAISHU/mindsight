@@ -5,6 +5,7 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppIcon from '../components/icons/AppIcons.vue'
+import StdioSettings from '../components/StdioSettings.vue'
 import BackupPanel from '../components/BackupPanel.vue'
 import { getSettings, saveSettings, testSettings, importMarkdown } from '../api/settings'
 import { notifyCardChanged } from '../store/appState'
@@ -236,6 +237,8 @@ onMounted(load)
         </button>
       </div>
     </section>
+
+    <section class="panel"><StdioSettings /></section>
 
     <section class="panel">
       <div class="panel-head"><h2 class="panel-title font-display">本机备份与恢复</h2></div>

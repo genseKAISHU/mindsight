@@ -25,7 +25,7 @@ function total(key) {
       <p>{{ models || '未调用模型' }} · 输入 {{ total('input_tokens') }} / 输出 {{ total('output_tokens') }} token</p>
       <ol>
         <li v-for="(s, i) in run.steps" :key="i">
-          <div><b>{{ labels[s.kind] }}</b> {{ s.name }} · {{ duration(s.duration_ms) }}
+          <div><b>{{ labels[s.kind] }}</b> {{ s.service ? s.service + " / " + s.tool : s.name }} · {{ duration(s.duration_ms) }}
             <span v-if="s.status && s.status !== 'ok'"> · {{ status[s.status] }}</span>
           </div>
           <small v-if="s.kind === 'model' || s.kind === 'embedding'">
@@ -37,7 +37,7 @@ function total(key) {
           </small>
           <small v-if="s.detail">{{ s.detail }}</small>
           <small v-if="s.arguments">MCP 参数 <code>{{ JSON.stringify(s.arguments) }}</code></small>
-          <small v-if="s.result">MCP 返回 <code>{{ JSON.stringify(s.result) }}</code></small>
+          <small v-if="s.result">MCP 返回{{ s.truncated ? '（已截断）' : '' }} <code>{{ JSON.stringify(s.result) }}</code></small>
         </li>
       </ol>
     </div>

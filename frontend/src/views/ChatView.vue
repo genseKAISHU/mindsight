@@ -199,6 +199,19 @@ const toolModes = {
 }
 const toolMode = ref('read')
 const calendarMcp = ref(false)
+const stdioServers = ref([])
+const stdioSelection = ref([])
+const stdioError = ref('')
+async function loadStdio() {
+  try {
+    stdioServers.value = (await http.get('/stdio', {headers: {'X-Mindsight-Local': 'stdio'}})).data.servers
+    stdioError.value = ''
+  } catch { stdioError.value = '本机工具清单暂不可用' }
+}
+function stdioChoices() {
+  return stdioServers.value.flatMap(s => s.tools.filter(t => t.readonly && stdioSelection.value.includes(s.id + ':' + t.signature))
+    .map(t => ({server: s.id, version: s.version, tool: t.name, signature: t.signature})))
+}
 const localModels = ref([])
 const localModel = ref('')
 const thinking = ref(null)
@@ -274,6 +287,7 @@ function abortStream() {
 }
 
 function newConversation() {
+  stdioSelection.value = []
   calendarMcp.value = false
   chooseModel('')
   toolMode.value = 'read'
@@ -296,6 +310,7 @@ function rememberConversation(id) {
 
 async function openConversation(id) {
   if (id === activeId.value) return
+  stdioSelection.value = []
   calendarMcp.value = false
   chooseModel('')
   toolMode.value = 'read'
@@ -442,9 +457,10 @@ async function send(text, resume = false) {
         folder = scan.folder
       }
       const { data } = await askQuestion({ question, task, folder, local_model: modelChoice, tool_mode: mode,
-        calendar_mcp: !!mode && mode !== 'chat' && calendarMcp.value, materials: scope.length ? scope : undefined,
+        stdio_tools: mode && mode !== 'chat' ? stdioChoices() : [], calendar_mcp: !!mode && mode !== 'chat' && calendarMcp.value, materials: scope.length ? scope : undefined,
         conversation_id: activeId.value, portfolio_id: activeId.value ? null : archiveId.value })
       if (myAbort.signal.aborted) return
+      stdioSelection.value = []
       calendarMcp.value = false
       chooseModel('')
       if (toolMode.value === 'write') toolMode.value = 'read'
@@ -570,6 +586,7 @@ function attemptSeconds(attempt) {
 
 onBeforeUnmount(abortStream)
 onMounted(async () => {
+  void loadStdio()
   try { skills.value = (await http.get('/chat-skills')).data }
   catch (e) { ElMessage.error('任务列表加载失败，请刷新重试') }
   await loadConversations()
@@ -645,6 +662,7 @@ onMounted(async () => {
             <small v-if="m.tool_mode" class="attempt-meta">本轮权限 · {{ toolModes[m.tool_mode].label }}</small>
             <small v-if="m.calendar_mcp" class="attempt-meta">已启用本机日历 MCP</small>
             <small v-if="m.local_model" class="attempt-meta">本轮选择 · {{ m.local_model.model }} · 思考{{ m.local_model.think == null ? '随模型默认' : (m.local_model.think ? '开启' : '关闭') }}</small>
+            <small v-for="g in m.stdio_grants" :key="g.server + g.tool.name">本轮授权 · {{ g.label }} / {{ g.tool.name }} · {{ g.root }}</small>
             <RunTrace v-for="(run, ri) in m.runs" :key="run.id" :run="run" :number="ri + 1" />
             <small v-if="!m.runs?.length && messages[index + 1]?.role === 'assistant' && !streaming" class="attempt-meta">此条提问没有运行计量记录</small>
             <details v-if="m.folder" open><summary>{{ m.folder.name }} · 已读 {{ m.materials.length }} 份摘录</summary>
@@ -810,6 +828,15 @@ onMounted(async () => {
           </label>
           <small aria-live="polite">{{ toolModes[toolMode].detail }}</small>
         </fieldset>
+        <details v-if="ordinaryTurn" class="local-tools">
+          <summary>本机 MCP 工具 · 本轮已选 {{ toolMode === 'chat' ? 0 : stdioSelection.length }}</summary>
+          <router-link to="/settings">管理服务</router-link> · <button type="button" class="sug" @click="loadStdio">刷新工具</button>
+          <small v-if="stdioError">{{ stdioError }}</small>
+          <fieldset v-for="s in stdioServers" :key="s.id" :disabled="toolMode === 'chat' || sending || streaming">
+            <legend>{{ s.label }}</legend><small>{{ s.root }}</small>
+            <label v-for="t in s.tools" :key="t.name"><input type="checkbox" :name="t.name" v-model="stdioSelection" :value="s.id + ':' + t.signature" :disabled="!t.readonly">{{ t.name }} · {{ t.description }} {{ t.readonly ? '' : '（未声明只读）' }}</label>
+          </fieldset>
+        </details>
         <div class="material-toolbar">
           <label v-if="ordinaryTurn" title="只读：根据指定日期返回星期、ISO 周和周年份">
             <input type="checkbox" name="calendar-mcp" :checked="toolMode !== 'chat' && calendarMcp"
@@ -875,6 +902,10 @@ onMounted(async () => {
 .model-picker fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; border: 0; margin: .45rem 0; padding: 0; }
 .model-picker legend { margin-bottom: .25rem; }
 .model-picker input { accent-color: var(--primary); }
+.local-tools { margin-bottom: .5rem; color: var(--ink-2); font-size: .82rem; }
+.local-tools summary { cursor: pointer; }
+.local-tools fieldset { border: 1px solid var(--line); }
+.local-tools label { display: block; }
 .turn-permissions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; border: 0; padding: 0; margin: 0 0 .5rem; }
 .turn-permissions legend { font-size: .75rem; color: var(--ink-2); margin-bottom: .25rem; }
 .turn-permissions label { position: relative; cursor: pointer; }
