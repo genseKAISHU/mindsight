@@ -1,5 +1,4 @@
 """仅允许可信本机页面登记与启动 stdio 服务。"""
-import sys
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -38,8 +37,7 @@ def listing():
     rows = registry.servers()
     for row in rows:
         row["tools"] = [dict(t, signature=registry.fingerprint(t)) for t in row["tools"]]
-    return {"servers": rows, "reader": {"command": sys.executable,
-            "args": ["-I", "-X", "utf8", str(registry.DB.parent/"app/services/course_reader_mcp.py")]}}
+    return {"servers": rows, "reader": registry.course_reader_config()}
 
 
 @router.post("")

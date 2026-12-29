@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +12,16 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 DB = Path(__file__).resolve().parents[2] / "stdio-registry.local"
+
+
+def course_reader_config():
+    return {"command": sys.executable,
+            "args": ["-I", "-X", "utf8", str(Path(__file__).with_name("course_reader_mcp.py").resolve())]}
+
+
+def is_course_reader(row):
+    preset = course_reader_config()
+    return row.get("command") == preset["command"] and row.get("args") == preset["args"]
 
 
 def connection():

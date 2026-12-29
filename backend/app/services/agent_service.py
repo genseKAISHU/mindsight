@@ -27,7 +27,7 @@ from app.services.run_trace import traced
 from app.models import Card, Conversation, Message
 from app.schemas.chat import stored_grants, calendar_enabled, stored_model_choice, stored_tool_mode
 from uuid import uuid4
-from app.services import calendar_mcp, stdio_registry, tool_evidence
+from app.services import calendar_mcp, stdio_registry, tool_evidence, line_window
 from app.services import rag_service
 from app.services.rag_service import _save_assistant_message, _sse_frame
 
@@ -383,9 +383,14 @@ def _ordinary_answer(conversation_id, messages, summary):
     supports_tools = getattr(llm, "supports_tool_roundtrip", False)
     tools = [tool for tool in TOOLS_SCHEMA if tool["function"]["name"] in allowed]
     grants = {stdio_registry.alias(g): g for g in stored_grants(messages[-1])}
+    window = line_window.requested_window(question)
+    course_servers = set()
+    searches = {}
     for name, grant in grants.items():
         try:
             row = stdio_registry.current(grant["server"], grant["version"])
+            if stdio_registry.is_course_reader(row):
+                course_servers.add(grant["server"])
             if grant["tool"] not in row["tools"] or not grant["tool"]["readonly"] or not supports_tools or mode == "chat":
                 raise ValueError("工具或模型能力已变化，请重新选择")
         except ValueError as exc:
@@ -472,10 +477,22 @@ def _ordinary_answer(conversation_id, messages, summary):
                     elif name in grants:
                         grant = grants[name]
                         step.update(service=grant["label"], tool=grant["tool"]["name"], arguments=args)
+                        audit = None
+                        server = grant["server"]
+                        if window and server in course_servers and step["tool"] == "read_lines":
+                            audit = line_window.check(window, question, searches.get(server, []), args)
+                            step["window_check"] = audit
+                            step["arguments"] = audit["executed"]
                         try:
-                            value, clipped = stdio_registry.invoke(grant, args)
+                            if audit and audit["decision"] == "blocked":
+                                raise ValueError(audit["reason"])
+                            value, clipped = stdio_registry.invoke(grant, step["arguments"])
                             result = value if isinstance(value, dict) else {"output": value}
                             step["truncated"] = clipped or result.get("truncated") is True
+                            if server in course_servers and step["tool"] == "search_text" and "error" not in result:
+                                searches.setdefault(server, []).append({"arguments": args, "result": result})
+                            if audit and result.get("end", audit["executed"]["end"]) < audit["executed"]["end"]:
+                                audit["reason"] = "已到文件末尾，实际返回少于请求行数。"
                         except stdio_registry.ToolChanged as exc:
                             step["result"] = {"error": str(exc)}
                             step["detail"] = str(exc)
@@ -505,7 +522,8 @@ def _ordinary_answer(conversation_id, messages, summary):
                     summary_text = (f"工具 {name} 执行失败：{result['error']}" if "error" in result else
                                     _TOOL_SUMMARY.get(name, lambda r: f"调用了 {name}")(result))
                     if "error" in result:
-                        step["status"] = "failed" if name in allowed else "blocked"
+                        denied = name not in allowed or step.get("window_check", {}).get("decision") == "blocked"
+                        step["status"] = "blocked" if denied else "failed"
                     step["detail"] = summary_text
                     if "result" in step and "error" not in result:
                         eid = "E" + uuid4().hex[:12]
@@ -514,6 +532,9 @@ def _ordinary_answer(conversation_id, messages, summary):
                 if name != "create_card" or "error" in result:
                     _record_tool_event(conversation_id, messages[-1].id, {"name": name, "summary": summary_text})
                 yield _sse_frame({"type": "tool", "name": name, "summary": summary_text, "measured": True})
+                if step.get("window_check", {}).get("decision") == "blocked":
+                    answer = step["window_check"]["reason"]
+                    break
                 tool_result = {"role": "tool", "tool_name": name, "name": name,
                                "content": json.dumps(result, ensure_ascii=False) if name in grants else json.dumps(result, ensure_ascii=False)[:1200]}
                 if step.get("evidence_id"):
@@ -524,6 +545,8 @@ def _ordinary_answer(conversation_id, messages, summary):
                 if call.get("id"):
                     tool_result["tool_call_id"] = call["id"]
                 chat_messages.append(tool_result)
+            if answer:
+                break
         else:
             raise LLMError("工具调用次数达到上限，未生成最终回答")
 

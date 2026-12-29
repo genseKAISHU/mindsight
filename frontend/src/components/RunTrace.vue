@@ -36,7 +36,16 @@ function total(key) {
             <template v-if="typeof s.thinking_output === 'boolean'"> · {{ s.thinking_output ? '回包含思考段' : '回包未见思考段' }}</template>
           </small>
           <small v-if="s.detail">{{ s.detail }}</small>
-          <small v-if="s.arguments">MCP 参数 <code>{{ JSON.stringify(s.arguments) }}</code></small>
+          <div v-if="s.window_check" class="window-check">
+            <b>行范围核对 · {{ {matched:'与要求一致', corrected:'执行前已校正', blocked:'未执行读取'}[s.window_check.decision] }}</b>
+            <small>用户要求 · {{ s.window_check.requirement }}</small>
+            <small v-if="s.window_check.anchor">搜索命中 · {{ s.window_check.anchor.path }}:{{ s.window_check.anchor.line }}</small>
+            <small>模型提议 <code>{{ JSON.stringify(s.window_check.proposed) }}</code></small>
+            <small>实际请求 <code>{{ s.window_check.executed ? JSON.stringify(s.window_check.executed) : '未调用' }}</code></small>
+            <small v-if="s.result?.lines">实际返回 · {{ s.result.path }} 第 {{ s.result.start }}–{{ s.result.end }} 行</small>
+            <small v-if="s.window_check.reason">{{ s.window_check.reason }}</small>
+          </div>
+          <small v-else-if="s.arguments">{{ s.status === 'blocked' ? '模型提议（未执行）' : 'MCP 参数' }} <code>{{ JSON.stringify(s.arguments) }}</code></small>
           <div v-if="s.evidence_rows?.length" class="snapshot">
             <div v-for="r in s.evidence_rows" :key="r.key" tabindex="-1"
                  :id="s.evidence_id ? run.id + '-' + s.evidence_id + '-' + r.key : undefined">
